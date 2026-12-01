@@ -11,7 +11,7 @@ increments the minor and resets the patch to `0`.
 The `prerelease`, `stable`, and `breaking-change` names are Git tags that must
 point to the exact latest commit in the pull request. Push or move a tag before
 merging; only a tag targeting the PR's current head commit is honored. For
-example:
+example: 
 
 ```sh
 git tag --force prerelease <latest-pr-commit>
