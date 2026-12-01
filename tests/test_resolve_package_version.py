@@ -83,8 +83,9 @@ class VersionForBuildTests(unittest.TestCase):
         self.assertEqual(
             VERSIONING.version_for_build(
                 "10.2.3",
-                "10.2.3-prerelease-09",
+                None,
                 True,
+                latest_prerelease="10.2.3-prerelease-09",
             ),
             "10.2.3-prerelease-10",
         )
@@ -113,42 +114,132 @@ class VersionForBuildTests(unittest.TestCase):
             "10.0.2",
         )
 
-    def test_updated_versioning_sequence(self):
-        prerelease_one = VERSIONING.version_for_build(
-            "10.0.1", None, True, latest_stable="10.0.1"
-        )
-        prerelease_two = VERSIONING.version_for_build(
-            "10.0.1", prerelease_one, True, latest_stable="10.0.1"
-        )
-        stable_after_prerelease = VERSIONING.version_for_build(
-            "10.0.1", prerelease_two, False, latest_stable="10.0.1"
+    def test_prerelease_mode_continues_across_untagged_merges_until_stable(self):
+        history = [{"name": "10.0.1"}]
+        latest_stable = "10.0.1"
+        published = []
+
+        ordinary_stable_mode = VERSIONING.prerelease_mode_for_build(
+            starts_prerelease=False,
+            ends_prerelease=False,
+            latest_published=VERSIONING.latest_published_version(history),
         )
         ordinary_stable = VERSIONING.version_for_build(
-            "10.0.1", None, False, latest_stable=stable_after_prerelease
-        )
-        breaking_stable = VERSIONING.version_for_build(
-            "10.0.1",
+            "10.0.0",
             None,
-            False,
-            latest_stable=ordinary_stable,
+            ordinary_stable_mode,
+            latest_stable=latest_stable,
+        )
+        self.assertFalse(ordinary_stable_mode)
+        self.assertEqual(ordinary_stable, "10.0.2")
+        published.append(ordinary_stable)
+        history.insert(0, {"name": ordinary_stable})
+        latest_stable = ordinary_stable
+
+        starts_mode = VERSIONING.prerelease_mode_for_build(
+            starts_prerelease=True,
+            ends_prerelease=False,
+            latest_published=VERSIONING.latest_published_version(history),
+        )
+        first = VERSIONING.version_for_build(
+            "10.0.0", None, starts_mode, latest_stable=latest_stable
+        )
+        self.assertEqual(first, "10.0.2-prerelease-01")
+        published.append(first)
+        history.insert(0, {"name": first})
+
+        for expected in ("10.0.2-prerelease-02", "10.0.2-prerelease-03"):
+            continues_mode = VERSIONING.prerelease_mode_for_build(
+                starts_prerelease=False,
+                ends_prerelease=False,
+                latest_published=VERSIONING.latest_published_version(history),
+            )
+            version = VERSIONING.version_for_build(
+                "10.0.0",
+                None,
+                continues_mode,
+                latest_stable=latest_stable,
+                latest_prerelease=VERSIONING.latest_published_version(history),
+            )
+            self.assertTrue(continues_mode)
+            self.assertEqual(version, expected)
+            published.append(version)
+            history.insert(0, {"name": version})
+
+        stable_mode = VERSIONING.prerelease_mode_for_build(
+            starts_prerelease=False,
+            ends_prerelease=True,
+            latest_published=VERSIONING.latest_published_version(history),
+        )
+        stable_release = VERSIONING.version_for_build(
+            "10.0.0",
+            None,
+            stable_mode,
+            latest_stable=latest_stable,
+        )
+        self.assertFalse(stable_mode)
+        self.assertEqual(stable_release, "10.0.3")
+        published.append(stable_release)
+        history.insert(0, {"name": stable_release})
+
+        later_stable_mode = VERSIONING.prerelease_mode_for_build(
+            starts_prerelease=False,
+            ends_prerelease=False,
+            latest_published=VERSIONING.latest_published_version(history),
+        )
+        later_stable = VERSIONING.version_for_build(
+            "10.0.0",
+            None,
+            later_stable_mode,
+            latest_stable=stable_release,
+        )
+        self.assertFalse(later_stable_mode)
+        self.assertEqual(later_stable, "10.0.4")
+        published.append(later_stable)
+
+        breaking_stable = VERSIONING.version_for_build(
+            "10.0.0",
+            None,
+            later_stable_mode,
+            latest_stable=later_stable,
             is_breaking_change=True,
         )
+        self.assertEqual(breaking_stable, "10.1.0")
+        published.append(breaking_stable)
 
         self.assertEqual(
+            published,
             [
-                prerelease_one,
-                prerelease_two,
-                stable_after_prerelease,
-                ordinary_stable,
-                breaking_stable,
-            ],
-            [
-                "10.0.1-prerelease-01",
-                "10.0.1-prerelease-02",
                 "10.0.2",
+                "10.0.2-prerelease-01",
+                "10.0.2-prerelease-02",
+                "10.0.2-prerelease-03",
                 "10.0.3",
+                "10.0.4",
                 "10.1.0",
             ],
+        )
+
+    def test_stable_tag_takes_precedence_over_prerelease_tag(self):
+        self.assertFalse(
+            VERSIONING.prerelease_mode_for_build(
+                starts_prerelease=True,
+                ends_prerelease=True,
+                latest_published="10.0.1-prerelease-02",
+            )
+        )
+
+    def test_breaking_change_during_prerelease_mode_remains_prerelease(self):
+        self.assertEqual(
+            VERSIONING.version_for_build(
+                "10.0.0",
+                None,
+                True,
+                latest_stable="10.0.1",
+                is_breaking_change=True,
+                latest_prerelease="10.0.1-prerelease-03",
+            ),
+            "10.1.0-prerelease-01",
         )
 
     def test_prerelease_reuses_exact_latest_stable_version(self):
