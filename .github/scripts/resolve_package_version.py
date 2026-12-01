@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve the NuGet version, using GitHub Packages as per-PR prerelease history."""
+"""Resolve the NuGet version using GitHub Packages package history."""
 
 import argparse
 import base64
@@ -69,27 +69,23 @@ def version_for_build(
             latest_minor = int(latest["minor"])
             latest_patch = int(latest["patch"])
             if is_breaking_change:
-                if minor <= latest_minor:
-                    return f"{major}.{latest_minor + 1}.0"
-            elif minor < latest_minor or (
-                minor == latest_minor and patch <= latest_patch
-            ):
-                return f"{major}.{latest_minor}.{latest_patch + 1}"
+                return f"{major}.{latest_minor + 1}.0"
+            return f"{major}.{latest_minor}.{latest_patch + 1}"
+        if is_breaking_change:
+            return f"{major}.{minor + 1}.0"
         return f"{major}.{minor}.{patch}"
 
     latest = VERSION_PATTERN.fullmatch(latest_for_pr or "")
-    if latest and latest["prerelease"] is not None:
+    if latest and latest["prerelease"] is not None and int(latest["major"]) == major:
         return (
             f"{latest['major']}.{latest['minor']}.{latest['patch']}-prerelease-"
             f"{int(latest['prerelease']) + 1:02d}"
         )
-    if latest and latest["prerelease"] is None:
-        if int(latest["major"]) == major and int(latest["minor"]) == minor:
-            patch = max(patch, int(latest["patch"]))
 
     stable = VERSION_PATTERN.fullmatch(latest_stable or "")
-    if stable and int(stable["major"]) == major and int(stable["minor"]) == minor:
-        patch = max(patch, int(stable["patch"]))
+    if stable and int(stable["major"]) == major:
+        minor = int(stable["minor"])
+        patch = int(stable["patch"])
 
     return f"{major}.{minor}.{patch}-prerelease-01"
 

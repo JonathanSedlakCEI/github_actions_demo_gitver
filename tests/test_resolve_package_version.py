@@ -41,7 +41,7 @@ class VersionForBuildTests(unittest.TestCase):
     def test_breaking_change_increments_minor_and_resets_patch(self):
         self.assertEqual(
             VERSIONING.version_for_build(
-                "10.0.0",
+                "10.2.0",
                 None,
                 False,
                 "10.0.5",
@@ -95,7 +95,7 @@ class VersionForBuildTests(unittest.TestCase):
             "10.2.3-prerelease-01",
         )
 
-    def test_minor_bump_resets_build_from_gitversion(self):
+    def test_prerelease_uses_gitversion_minor_when_no_stable_exists(self):
         self.assertEqual(
             VERSIONING.version_for_build("10.3.0", "10.2.3", True),
             "10.3.0-prerelease-01",
@@ -111,6 +111,66 @@ class VersionForBuildTests(unittest.TestCase):
                 ]
             ),
             "10.0.2",
+        )
+
+    def test_updated_versioning_sequence(self):
+        prerelease_one = VERSIONING.version_for_build(
+            "10.0.1", None, True, latest_stable="10.0.1"
+        )
+        prerelease_two = VERSIONING.version_for_build(
+            "10.0.1", prerelease_one, True, latest_stable="10.0.1"
+        )
+        stable_after_prerelease = VERSIONING.version_for_build(
+            "10.0.1", prerelease_two, False, latest_stable="10.0.1"
+        )
+        ordinary_stable = VERSIONING.version_for_build(
+            "10.0.1", None, False, latest_stable=stable_after_prerelease
+        )
+        breaking_stable = VERSIONING.version_for_build(
+            "10.0.1",
+            None,
+            False,
+            latest_stable=ordinary_stable,
+            is_breaking_change=True,
+        )
+
+        self.assertEqual(
+            [
+                prerelease_one,
+                prerelease_two,
+                stable_after_prerelease,
+                ordinary_stable,
+                breaking_stable,
+            ],
+            [
+                "10.0.1-prerelease-01",
+                "10.0.1-prerelease-02",
+                "10.0.2",
+                "10.0.3",
+                "10.1.0",
+            ],
+        )
+
+    def test_prerelease_reuses_exact_latest_stable_version(self):
+        self.assertEqual(
+            VERSIONING.version_for_build(
+                "10.0.8",
+                None,
+                True,
+                latest_stable="10.0.1",
+            ),
+            "10.0.1-prerelease-01",
+        )
+
+    def test_framework_major_overrides_previous_major_stable(self):
+        self.assertEqual(
+            VERSIONING.version_for_build(
+                "11.0.0",
+                None,
+                True,
+                latest_stable="10.4.2",
+            ),
+            "11.0.0-prerelease-01",
         )
 
 
