@@ -28,7 +28,7 @@ GitHub pull request labels:
 If a control is a Git tag, it must point to the exact latest commit in the pull
 request. Apply labels to the pull request before it is merged. For example:
 
-```sh
+```sh 
 git tag --force prerelease <latest-pr-commit>
 git push --force origin refs/tags/prerelease
 ```
