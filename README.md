@@ -23,7 +23,7 @@ Without `prerelease`, merged PRs are stable by default; `stable` is not required
 Use `breaking-change` for a breaking release. These tags do not trigger a
 publish themselves: the workflow runs when a PR targeting `main` is closed and
 publishes only if GitHub reports that it was merged.
-
+ 
 ```sh
 git tag --force stable <latest-pr-commit>
 git push --force origin refs/tags/stable
