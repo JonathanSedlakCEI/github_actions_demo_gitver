@@ -52,6 +52,7 @@ def version_for_build(
     is_prerelease,
     latest_stable=None,
     is_breaking_change=False,
+    latest_prerelease=None,
 ):
     """Resolve a published version from GitVersion and package history."""
     match = VERSION_PATTERN.fullmatch(base_version)
@@ -75,8 +76,18 @@ def version_for_build(
             return f"{major}.{minor + 1}.0"
         return f"{major}.{minor}.{patch}"
 
-    latest = VERSION_PATTERN.fullmatch(latest_for_pr or "")
-    if latest and latest["prerelease"] is not None and int(latest["major"]) == major:
+    latest = VERSION_PATTERN.fullmatch(latest_prerelease or "")
+    if is_breaking_change:
+        previous_minor = minor
+        if latest and int(latest["major"]) == major:
+            previous_minor = int(latest["minor"])
+        else:
+            stable = VERSION_PATTERN.fullmatch(latest_stable or "")
+            if stable and int(stable["major"]) == major:
+                previous_minor = int(stable["minor"])
+        return f"{major}.{previous_minor + 1}.0-prerelease-01"
+
+    if latest and int(latest["major"]) == major:
         return (
             f"{latest['major']}.{latest['minor']}.{latest['patch']}-prerelease-"
             f"{int(latest['prerelease']) + 1:02d}"
@@ -188,6 +199,26 @@ def latest_stable_version(versions):
     return max(stable_versions, default=(0, 0, 0, None))[3]
 
 
+def latest_published_version(versions):
+    return next(
+        (
+            version["name"]
+            for version in versions
+            if VERSION_PATTERN.fullmatch(version["name"])
+        ),
+        None,
+    )
+
+
+def prerelease_mode_for_build(starts_prerelease, ends_prerelease, latest_published):
+    if ends_prerelease:
+        return False
+    latest = VERSION_PATTERN.fullmatch(latest_published or "")
+    return starts_prerelease or (
+        latest is not None and latest["prerelease"] is not None
+    )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--owner", required=True)
@@ -196,6 +227,7 @@ def main():
     parser.add_argument("--pr-number", type=int, required=True)
     parser.add_argument("--base-version", required=True)
     parser.add_argument("--prerelease", choices=("true", "false"), required=True)
+    parser.add_argument("--stable", choices=("true", "false"), required=True)
     parser.add_argument("--breaking-change", choices=("true", "false"), required=True)
     args = parser.parse_args()
 
@@ -208,13 +240,28 @@ def main():
         token,
     )
     latest = latest_version_for_pr(versions, args.package_id, args.owner, token, args.pr_number)
+    latest_published = latest_published_version(versions)
+    is_prerelease = prerelease_mode_for_build(
+        args.prerelease == "true",
+        args.stable == "true",
+        latest_published,
+    )
+    latest_published_match = VERSION_PATTERN.fullmatch(latest_published or "")
+    latest_prerelease = (
+        latest_published
+        if is_prerelease
+        and latest_published_match
+        and latest_published_match["prerelease"] is not None
+        else None
+    )
     print(
         version_for_build(
             args.base_version,
             latest,
-            args.prerelease == "true",
+            is_prerelease,
             latest_stable_version(versions),
             args.breaking_change == "true",
+            latest_prerelease,
         )
     )
 

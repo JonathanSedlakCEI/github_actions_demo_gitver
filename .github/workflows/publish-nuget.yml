@@ -58,18 +58,26 @@ jobs:
           BASE_VERSION: ${{ steps.gitversion.outputs.majorMinorPatch }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_API_URL: ${{ github.api_url }}
+          PRERELEASE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'prerelease') }}
+          STABLE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'stable') }}
+          BREAKING_CHANGE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'breaking-change') }}
         shell: bash
         run: |
           tag_targets_pr_head() {
             git show-ref --verify --quiet "refs/tags/$1" &&
               [[ "$(git rev-parse "refs/tags/$1^{commit}")" == "$PR_HEAD_SHA" ]]
           }
-          if tag_targets_pr_head prerelease && ! tag_targets_pr_head stable; then
+          if tag_targets_pr_head prerelease || [[ "$PRERELEASE_LABEL" == "true" ]]; then
             is_prerelease=true
           else
             is_prerelease=false
           fi
-          if tag_targets_pr_head breaking-change; then
+          if tag_targets_pr_head stable || [[ "$STABLE_LABEL" == "true" ]]; then
+            is_stable=true
+          else
+            is_stable=false
+          fi
+          if tag_targets_pr_head breaking-change || [[ "$BREAKING_CHANGE_LABEL" == "true" ]]; then
             is_breaking_change=true
           else
             is_breaking_change=false
@@ -81,6 +89,7 @@ jobs:
             --pr-number "$PR_NUMBER" \
             --base-version "$BASE_VERSION" \
             --prerelease "$is_prerelease" \
+            --stable "$is_stable" \
             --breaking-change "$is_breaking_change")
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
