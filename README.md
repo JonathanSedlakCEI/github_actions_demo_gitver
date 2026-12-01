@@ -39,7 +39,7 @@ untagged/unlabeled merge: 10.0.2-prerelease-02
 untagged/unlabeled merge: 10.0.2-prerelease-03
 'stable' tag or label:      10.0.3
 untagged/unlabeled merge: 10.0.4
-breaking-change tag or label: 10.1.0
+'breaking-change' tag or label: 10.1.0
 ```
 
 Once prerelease mode starts, subsequent merged pull requests remain
