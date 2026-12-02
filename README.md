@@ -13,7 +13,7 @@ version is never advanced by pushing a tag or label.
  
 Without a transition control, merged pull requests publish ordinary stable
 releases and increment the patch from the latest stable package:
-
+ 
 ```text
 10.0.1 -> 10.0.2 -> prerelease mode -> stable release -> 10.0.4
 ```
