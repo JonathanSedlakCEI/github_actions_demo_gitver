@@ -80,3 +80,7 @@ GitVersion baseline from that target framework. `+semver: breaking` commit
 messages and PR text no longer control versioning. Required reviews and merge
 permissions are configured through GitHub branch protection or rulesets; this
 workflow does not enforce approvals and does not run on tag-push events.
+
+Version resolution runs with PowerShell (`pwsh`) and has a dependency-free
+test harness at `tests/test_resolve_package_version.ps1`. Run it with
+`pwsh -NoLogo -NoProfile -File tests/test_resolve_package_version.ps1`.
