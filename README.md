@@ -69,7 +69,11 @@ git push --force origin refs/tags/breaking-change
 
 The first prerelease reuses the latest stable major, minor, and patch, then
 adds `-prerelease-01`. Each later prerelease increments the suffix from the
-latest published package. Stable merges advance the stable patch once, while a
+highest published prerelease version, even if the package feed lists a stable
+release with the same base version first. Prerelease mode remains active while
+that prerelease base is at or ahead of the latest stable version; a `stable`
+tag or label advances the stable patch past it and ends prerelease mode. Stable
+merges advance the stable patch once, while a
 `breaking-change` stable merge advances the minor and resets patch to `0`.
 Published packages retain the PR number in NuGet tags so per-PR reruns can be
 resolved.
