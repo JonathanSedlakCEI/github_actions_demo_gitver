@@ -66,12 +66,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PACKAGE_OWNER: ${{ github.repository_owner }}
-          PACKAGE_OWNER_TYPE: ${{ github.event.repository.owner.type }}
           PACKAGE_ID: GitVersionNuGetDemo
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_VERSION: ${{ steps.gitversion.outputs.majorMinorPatch }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          GITHUB_API_URL: ${{ github.api_url }}
           PRERELEASE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'prerelease') }}
           STABLE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'stable') }}
           BREAKING_CHANGE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'breaking-change') }}
@@ -98,7 +96,6 @@ jobs:
           fi
           version=$(pwsh -NoLogo -NoProfile -File .github/scripts/resolve_package_version.ps1 \
             -Owner "$PACKAGE_OWNER" \
-            -OwnerType "$PACKAGE_OWNER_TYPE" \
             -PackageId "$PACKAGE_ID" \
             -PrNumber "$PR_NUMBER" \
             -BaseVersion "$BASE_VERSION" \

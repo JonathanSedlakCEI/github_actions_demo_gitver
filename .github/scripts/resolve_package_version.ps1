@@ -1,7 +1,6 @@
 [CmdletBinding()]
 param(
     [string]$Owner,
-    [string]$OwnerType,
     [string]$PackageId,
     [int]$PrNumber,
     [string]$BaseVersion,
@@ -300,61 +299,137 @@ function Invoke-HttpGet {
 function Get-RequiredResponse {
     param(
         [uri]$Uri,
-        [System.Collections.IDictionary]$Headers
+        [System.Collections.IDictionary]$Headers,
+        [System.Net.Http.HttpMessageHandler]$HttpHandler,
+        [string]$SensitiveValue
     )
 
-    $response = Invoke-HttpGet -Uri $Uri -Headers $Headers
+    $response = Invoke-HttpGet -Uri $Uri -Headers $Headers -HttpHandler $HttpHandler
     if ($response.StatusCode -lt 200 -or $response.StatusCode -ge 300) {
-        throw "HTTP request to $Uri failed with status $($response.StatusCode)."
+        $detail = Get-HttpResponseMessage -Response $response -SensitiveValue $SensitiveValue
+        if ($response.StatusCode -eq 403) {
+            throw (Get-PackageAccessDeniedMessage -Uri $Uri -Detail $detail)
+        }
+
+        $safeUri = Get-SafeUriForLog $Uri
+        throw "HTTP request to $safeUri failed with status $($response.StatusCode). $detail".Trim()
     }
 
     return $response
 }
 
-# Retrieves every page of GitHub Packages version history for the NuGet package.
-function Get-PackageVersions {
+# Extracts a safe, concise message from a GitHub or NuGet error response.
+function Get-HttpResponseMessage {
     param(
-        [string]$ApiUrl,
-        [string]$Owner,
-        [string]$OwnerType,
-        [string]$PackageId,
-        [string]$Token
+        [Parameter(Mandatory = $true)]$Response,
+        [string]$SensitiveValue
     )
 
-    $ownerPath = if ($OwnerType -ieq 'organization') { 'orgs' } else { 'users' }
-    $ownerSegment = [uri]::EscapeDataString($Owner)
-    $packageSegment = [uri]::EscapeDataString($PackageId)
-    $endpoint = '{0}/{1}/{2}/packages/nuget/{3}/versions?per_page=100' -f `
-        $ApiUrl.TrimEnd('/'), $ownerPath, $ownerSegment, $packageSegment
-    $headers = @{
-        Accept = 'application/vnd.github+json'
-        Authorization = "Bearer $Token"
-        'X-GitHub-Api-Version' = '2022-11-28'
-    }
-    $versions = New-Object 'System.Collections.Generic.List[object]'
-    $firstPage = $true
-
-    while (-not [string]::IsNullOrWhiteSpace($endpoint)) {
-        $response = Invoke-HttpGet -Uri ([uri]$endpoint) -Headers $headers
-        if ($response.StatusCode -eq 404 -and $firstPage) {
-            return @()
-        }
-        if ($response.StatusCode -lt 200 -or $response.StatusCode -ge 300) {
-            throw "GitHub Packages version lookup failed with status $($response.StatusCode)."
-        }
-
-        $page = [Text.Encoding]::UTF8.GetString($response.Content) | ConvertFrom-Json
-        foreach ($version in @($page)) {
-            $versions.Add($version)
-        }
-
-        $firstPage = $false
-        $next = [regex]::Match([string]$response.Headers['Link'], '<([^>]+)>;\s*rel="next"')
-        $endpoint = if ($next.Success) { $next.Groups[1].Value } else { $null }
+    $body = [Text.Encoding]::UTF8.GetString([byte[]]$Response.Content)
+    if ([string]::IsNullOrWhiteSpace($body)) {
+        return ''
     }
 
-    return $versions.ToArray() |
-        Sort-Object { [DateTimeOffset]::Parse([string]$_.created_at).UtcDateTime } -Descending
+    try {
+        $payload = $body | ConvertFrom-Json
+        if (-not [string]::IsNullOrWhiteSpace([string]$payload.message)) {
+            $message = [string]$payload.message
+            if (-not [string]::IsNullOrEmpty($SensitiveValue)) {
+                $message = $message.Replace($SensitiveValue, '[REDACTED]')
+            }
+            return $message
+        }
+        if (-not [string]::IsNullOrWhiteSpace([string]$payload.error_description)) {
+            $message = [string]$payload.error_description
+            if (-not [string]::IsNullOrEmpty($SensitiveValue)) {
+                $message = $message.Replace($SensitiveValue, '[REDACTED]')
+            }
+            return $message
+        }
+    }
+    catch {
+        # Do not echo arbitrary response bodies into workflow logs.
+    }
+
+    return ''
+}
+
+# Removes query strings and fragments before writing an endpoint to logs.
+function Get-SafeUriForLog {
+    param([uri]$Uri)
+
+    return $Uri.GetLeftPart([System.UriPartial]::Path)
+}
+
+# Gives a non-secret remediation hint when the package feed denies workflow access.
+function Get-PackageAccessDeniedMessage {
+    param([uri]$Uri, [string]$Detail)
+
+    $safeUri = Get-SafeUriForLog $Uri
+    $message = "GitHub Packages request to $safeUri was forbidden (HTTP 403). Confirm the workflow token has package read access (this publishing job requests `packages:write`) and that this repository is granted access under the package's Actions access settings (Manage Actions access)."
+    if (-not [string]::IsNullOrWhiteSpace($Detail)) {
+        $message += " Server message: $Detail"
+    }
+    return $message
+}
+
+# Retrieves NuGet V3 version history for the package with the workflow token.
+function Get-PackageVersions {
+    param(
+        [string]$BaseAddress,
+        [string]$Owner,
+        [string]$PackageId,
+        [string]$Token,
+        [System.Net.Http.HttpMessageHandler]$HttpHandler
+    )
+
+    $package = $PackageId.ToLowerInvariant()
+    $uri = [uri]::new([uri]$BaseAddress, "$package/index.json")
+    $username = if ([string]::IsNullOrWhiteSpace($env:GITHUB_ACTOR)) { $Owner } else { $env:GITHUB_ACTOR }
+    $credentials = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
+        ('{0}:{1}' -f $username, $Token)
+    ))
+    $response = Invoke-HttpGet -Uri $uri -Headers @{
+        Authorization = "Basic $credentials"
+        Accept = 'application/json'
+    } -HttpHandler $HttpHandler
+
+    if ($response.StatusCode -eq 404) {
+        return @()
+    }
+    if ($response.StatusCode -lt 200 -or $response.StatusCode -ge 300) {
+        $detail = Get-HttpResponseMessage -Response $response -SensitiveValue $Token
+        if ($response.StatusCode -eq 403) {
+            throw (Get-PackageAccessDeniedMessage -Uri $uri -Detail $detail)
+        }
+
+        $safeUri = Get-SafeUriForLog $uri
+        throw "GitHub Packages NuGet version index request to $safeUri failed with status $($response.StatusCode). $detail".Trim()
+    }
+
+    $index = [Text.Encoding]::UTF8.GetString($response.Content) | ConvertFrom-Json
+    $versions = @(
+        foreach ($name in @($index.versions)) {
+            $parsed = ConvertFrom-PackageVersion ([string]$name)
+            if ($null -ne $parsed) {
+                [pscustomobject]@{
+                    name = [string]$name
+                    Parsed = $parsed
+                    StableOrder = if ($null -eq $parsed.Prerelease) { 1 } else { 0 }
+                    PrereleaseOrder = if ($null -eq $parsed.Prerelease) { 0 } else { $parsed.Prerelease }
+                }
+            }
+        }
+    )
+
+    return @($versions |
+        Sort-Object `
+            @{ Expression = { $_.Parsed.Major }; Descending = $true },
+            @{ Expression = { $_.Parsed.Minor }; Descending = $true },
+            @{ Expression = { $_.Parsed.Patch }; Descending = $true },
+            @{ Expression = { $_.StableOrder }; Descending = $true },
+            @{ Expression = { $_.PrereleaseOrder }; Descending = $true } |
+        ForEach-Object { [pscustomobject]@{ name = $_.name } })
 }
 
 # Discovers the NuGet package base-address endpoint from the feed service index.
@@ -371,7 +446,7 @@ function Get-PackageBaseAddress {
     $response = Get-RequiredResponse -Uri $uri -Headers @{
         Authorization = "Basic $credentials"
         Accept = 'application/json'
-    }
+    } -SensitiveValue $Token
     $index = [Text.Encoding]::UTF8.GetString($response.Content) | ConvertFrom-Json
     foreach ($resource in $index.resources) {
         if (@($resource.'@type') -contains 'PackageBaseAddress/3.0.0') {
@@ -406,7 +481,7 @@ function Get-PackageTags {
     $response = Get-RequiredResponse -Uri $uri -Headers @{
         Authorization = "Basic $credentials"
         Accept = 'application/octet-stream'
-    }
+    } -SensitiveValue $Token
 
     return Read-NuGetPackageTags -PackageContent $response.Content
 }
@@ -469,6 +544,7 @@ function Read-NuGetPackageTags {
 function Get-LatestVersionForPr {
     param(
         [object[]]$Versions,
+        [string]$BaseAddress,
         [string]$PackageId,
         [string]$Owner,
         [string]$Token,
@@ -479,11 +555,10 @@ function Get-LatestVersionForPr {
         return $null
     }
 
-    $baseAddress = Get-PackageBaseAddress -Owner $Owner -Token $Token
     $prTag = "pr-$PrNumber"
     foreach ($version in $Versions) {
         $versionName = [string]$version.name
-        if ((Get-PackageTags -BaseAddress $baseAddress -PackageId $PackageId `
+        if ((Get-PackageTags -BaseAddress $BaseAddress -PackageId $PackageId `
                 -Version $versionName -Owner $Owner -Token $Token) -contains $prTag) {
             return $versionName
         }
@@ -499,18 +574,17 @@ function Invoke-Resolver {
     $isBreakingChange = ConvertTo-BooleanArgument $BreakingChange 'BreakingChange'
 
     if ([string]::IsNullOrWhiteSpace($Owner) -or
-        [string]::IsNullOrWhiteSpace($OwnerType) -or
         [string]::IsNullOrWhiteSpace($PackageId) -or
         [string]::IsNullOrWhiteSpace($BaseVersion) -or
-        [string]::IsNullOrWhiteSpace($env:GH_TOKEN) -or
-        [string]::IsNullOrWhiteSpace($env:GITHUB_API_URL)) {
-        throw 'Resolver requires Owner, OwnerType, PackageId, BaseVersion, GH_TOKEN, and GITHUB_API_URL.'
+        [string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
+        throw 'Resolver requires Owner, PackageId, BaseVersion, and GH_TOKEN.'
     }
 
-    $versions = @(Get-PackageVersions -ApiUrl $env:GITHUB_API_URL -Owner $Owner `
-        -OwnerType $OwnerType -PackageId $PackageId -Token $env:GH_TOKEN)
-    $latestForPr = Get-LatestVersionForPr -Versions $versions -PackageId $PackageId `
-        -Owner $Owner -Token $env:GH_TOKEN -PrNumber $PrNumber
+    $baseAddress = Get-PackageBaseAddress -Owner $Owner -Token $env:GH_TOKEN
+    $versions = @(Get-PackageVersions -BaseAddress $baseAddress -Owner $Owner `
+        -PackageId $PackageId -Token $env:GH_TOKEN)
+    $latestForPr = Get-LatestVersionForPr -Versions $versions -BaseAddress $baseAddress `
+        -PackageId $PackageId -Owner $Owner -Token $env:GH_TOKEN -PrNumber $PrNumber
     $latestPublished = Get-LatestPublishedVersion $versions
     $isPrerelease = Get-PrereleaseMode -StartsPrerelease $startsPrerelease `
         -EndsPrerelease $endsPrerelease -LatestPublished $latestPublished

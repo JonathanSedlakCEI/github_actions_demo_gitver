@@ -173,6 +173,27 @@ public sealed class RedirectTestHandler : HttpMessageHandler
         return Task.FromResult(response);
     }
 }
+
+public sealed class PackageIndexTestHandler : HttpMessageHandler
+{
+    public int StatusCode = 200;
+    public string Body = "{\"versions\":[\"10.0.2-prerelease-02\",\"10.0.1\",\"10.0.2-prerelease-01\",\"10.0.10\"]}";
+    public string AuthorizationValue;
+    public string RequestedUri;
+
+    protected override Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        RequestedUri = request.RequestUri.ToString();
+        AuthorizationValue = request.Headers.Authorization == null
+            ? null
+            : request.Headers.Authorization.ToString();
+        var response = new HttpResponseMessage((HttpStatusCode)StatusCode);
+        response.Content = new StringContent(Body);
+        return Task.FromResult(response);
+    }
+}
 '@
 if ($PSVersionTable.PSEdition -eq 'Desktop') {
     Add-Type -TypeDefinition $redirectHandlerSource -ReferencedAssemblies 'System.Net.Http'
@@ -196,5 +217,43 @@ $crossOriginResponse = Invoke-HttpGet `
     -HttpHandler $crossOriginHandler
 Assert-Equal 'no-authorization' ([Text.Encoding]::UTF8.GetString($crossOriginResponse.Content)) 'cross-origin redirect request'
 Assert-True ($null -eq $crossOriginHandler.AuthorizationValues[1]) 'cross-origin redirect authorization'
+
+$packageIndexHandler = New-Object PackageIndexTestHandler
+$feedVersions = @(
+    Get-PackageVersions `
+        -BaseAddress 'https://nuget.pkg.github.com/owner/download/' `
+        -Owner owner `
+        -PackageId GitVersionNuGetDemo `
+        -Token test-token `
+        -HttpHandler $packageIndexHandler
+)
+Assert-Equal 'https://nuget.pkg.github.com/owner/download/gitversionnugetdemo/index.json' `
+    $packageIndexHandler.RequestedUri 'NuGet version index endpoint'
+$expectedCredentials = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('owner:test-token'))
+Assert-Equal "Basic $expectedCredentials" $packageIndexHandler.AuthorizationValue 'NuGet version index authentication'
+Assert-Equal '10.0.10' $feedVersions[0].name 'NuGet feed versions sorted numerically'
+Assert-Equal '10.0.2-prerelease-02' $feedVersions[1].name 'NuGet feed prerelease ordering'
+
+$forbiddenHandler = New-Object PackageIndexTestHandler
+$forbiddenHandler.StatusCode = 403
+$forbiddenHandler.Body = '{"message":"Resource not accessible by integration: never-log-this-token"}'
+$forbiddenMessage = ''
+try {
+    Get-PackageVersions `
+        -BaseAddress 'https://nuget.pkg.github.com/owner/download/' `
+        -Owner owner `
+        -PackageId GitVersionNuGetDemo `
+        -Token never-log-this-token `
+        -HttpHandler $forbiddenHandler
+}
+catch {
+    $forbiddenMessage = $_.Exception.Message
+}
+Assert-True ($forbiddenMessage -match 'HTTP 403') '403 status diagnostic'
+Assert-True ($forbiddenMessage -match 'packages:write') '403 permission guidance'
+Assert-True ($forbiddenMessage -match 'Manage Actions access') '403 package access guidance'
+Assert-True ($forbiddenMessage -match 'Resource not accessible by integration') '403 server detail'
+Assert-True ($forbiddenMessage -notmatch 'never-log-this-token') '403 diagnostic excludes token'
+Assert-True ($forbiddenMessage -match 'gitversionnugetdemo/index\.json') '403 endpoint diagnostic'
 
 Write-Output 'All package version resolver tests passed.'
