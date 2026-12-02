@@ -1,8 +1,8 @@
 # GitVersion NuGet demo
 
 This repository contains three independently versioned .NET libraries and
-publishes affected packages to GitHub Packages when a pull request is merged
-into `main`. Each package uses its own package history. The package major
+publishes affected packages to GitHub Packages when changes reach `main`,
+whether through a merged pull request or a direct commit. Each package uses its own package history. The package major
 version is derived from that project's target framework major version.
 Ordinary merged changes increment the patch from the latest stable package. A
 project's `breaking-change_<project>` control increments its minor and resets
@@ -26,10 +26,20 @@ change to prj2 still resolves against prj2's own package history.
 
 ## Version flow
  
-Publishing is triggered only after a pull request is merged into `main`. A
-version is never advanced by pushing a tag or label.
+Publishing is triggered by a push to `main`, whether that update comes from a
+merged pull request or a direct commit. The workflow uses this single trigger
+so a PR merge cannot start a second publish run from a separate PR-closed
+event. A version is never advanced by pushing a tag or label alone.
+
+For PR merges, the workflow looks up the merged PR associated with the pushed
+commit and applies its project-specific labels; exact-head project tags work
+as well. Direct commits have no PR labels, so use a project-specific Git tag
+pointing to the exact pushed commit for a transition. A direct commit without
+such a tag follows the package's normal current mode: stable increments remain
+stable, and an already-active prerelease continues until its matching stable
+control is applied.
  
-Without a transition control, merged pull requests publish ordinary stable
+Without a transition control, changes reaching `main` publish ordinary stable
 releases and increment the patch from the latest stable package:
  
 ```text
@@ -123,6 +133,7 @@ Version resolution runs with PowerShell (`pwsh`) and has a dependency-free
 test harness at `tests/test_resolve_package_version.ps1`. Run it with
 `pwsh -NoLogo -NoProfile -File tests/test_resolve_package_version.ps1`.
 Package history is read from the authenticated NuGet V3 feed using the
-workflow token rather than the GitHub Packages REST API. If the feed returns
-HTTP 403, confirm the publish job has `packages:write` and that the repository
-is allowed under the package's **Manage Actions access** settings.
+workflow token rather than the GitHub Packages REST API. The workflow token
+needs `contents:read`, `pull-requests:read` to retrieve labels for merged PRs,
+and `packages:write` to publish. If the feed returns HTTP 403, confirm the
+repository is allowed under the package's **Manage Actions access** settings.
