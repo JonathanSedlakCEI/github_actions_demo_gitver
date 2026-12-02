@@ -84,3 +84,7 @@ workflow does not enforce approvals and does not run on tag-push events.
 Version resolution runs with PowerShell (`pwsh`) and has a dependency-free
 test harness at `tests/test_resolve_package_version.ps1`. Run it with
 `pwsh -NoLogo -NoProfile -File tests/test_resolve_package_version.ps1`.
+Package history is read from the authenticated NuGet V3 feed using the
+workflow token rather than the GitHub Packages REST API. If the feed returns
+HTTP 403, confirm the publish job has `packages:write` and that the repository
+is allowed under the package's **Manage Actions access** settings.
