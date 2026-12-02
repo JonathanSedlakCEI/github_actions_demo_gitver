@@ -45,20 +45,48 @@ function ConvertFrom-PackageVersion {
     }
 }
 
-# Determines prerelease mode from transition flags and the latest published version.
+# Determines whether published package history is still in prerelease mode.
+function Test-PublishedPrereleaseMode {
+    param(
+        [AllowNull()][string]$LatestStable,
+        [AllowNull()][string]$LatestPrerelease
+    )
+
+    $stable = ConvertFrom-PackageVersion $LatestStable
+    $prerelease = ConvertFrom-PackageVersion $LatestPrerelease
+    if ($null -eq $prerelease) {
+        return $false
+    }
+    if ($null -eq $stable) {
+        return $true
+    }
+
+    if ($prerelease.Major -ne $stable.Major) {
+        return $prerelease.Major -gt $stable.Major
+    }
+    if ($prerelease.Minor -ne $stable.Minor) {
+        return $prerelease.Minor -gt $stable.Minor
+    }
+
+    return $prerelease.Patch -ge $stable.Patch
+}
+
+# Resolves prerelease mode, applying explicit start and stable-exit controls.
 function Get-PrereleaseMode {
     param(
         [bool]$StartsPrerelease,
         [bool]$EndsPrerelease,
-        [AllowNull()][string]$LatestPublished
+        [AllowNull()][string]$LatestStable,
+        [AllowNull()][string]$LatestPrerelease
     )
 
     if ($EndsPrerelease) {
         return $false
     }
 
-    $latest = ConvertFrom-PackageVersion $LatestPublished
-    return ($StartsPrerelease -or ($null -ne $latest -and $null -ne $latest.Prerelease))
+    return ($StartsPrerelease -or
+        (Test-PublishedPrereleaseMode -LatestStable $LatestStable `
+            -LatestPrerelease $LatestPrerelease))
 }
 
 # Validates and converts a workflow boolean string.
@@ -70,19 +98,6 @@ function ConvertTo-BooleanArgument {
     }
 
     return [bool]::Parse($Value)
-}
-
-# Returns the newest recognized package version from the API history.
-function Get-LatestPublishedVersion {
-    param([object[]]$Versions)
-
-    foreach ($version in $Versions) {
-        if ($null -ne (ConvertFrom-PackageVersion ([string]$version.name))) {
-            return [string]$version.name
-        }
-    }
-
-    return $null
 }
 
 # Selects the numerically highest stable version in package history.
@@ -100,6 +115,29 @@ function Get-LatestStableVersion {
 
     $latest = $stableVersions |
         Sort-Object Major, Minor, Patch -Descending |
+        Select-Object -First 1
+    if ($null -eq $latest) {
+        return $null
+    }
+
+    return $latest.Name
+}
+
+# Selects the highest prerelease version, independent of stable index ordering.
+function Get-LatestPrereleaseVersion {
+    param([object[]]$Versions)
+
+    $prereleaseVersions = @(
+        foreach ($version in $Versions) {
+            $parsed = ConvertFrom-PackageVersion ([string]$version.name)
+            if ($null -ne $parsed -and $null -ne $parsed.Prerelease) {
+                $parsed
+            }
+        }
+    )
+
+    $latest = $prereleaseVersions |
+        Sort-Object Major, Minor, Patch, Prerelease -Descending |
         Select-Object -First 1
     if ($null -eq $latest) {
         return $null
@@ -585,13 +623,16 @@ function Invoke-Resolver {
         -PackageId $PackageId -Token $env:GH_TOKEN)
     $latestForPr = Get-LatestVersionForPr -Versions $versions -BaseAddress $baseAddress `
         -PackageId $PackageId -Owner $Owner -Token $env:GH_TOKEN -PrNumber $PrNumber
-    $latestPublished = Get-LatestPublishedVersion $versions
-    $isPrerelease = Get-PrereleaseMode -StartsPrerelease $startsPrerelease `
-        -EndsPrerelease $endsPrerelease -LatestPublished $latestPublished
-    $latestParsed = ConvertFrom-PackageVersion $latestPublished
-    $latestPrerelease = if ($isPrerelease -and $null -ne $latestParsed -and
-        $null -ne $latestParsed.Prerelease) { $latestPublished } else { $null }
     $latestStable = Get-LatestStableVersion $versions
+    $latestPrerelease = Get-LatestPrereleaseVersion $versions
+    $wasPrereleaseMode = Test-PublishedPrereleaseMode -LatestStable $latestStable `
+        -LatestPrerelease $latestPrerelease
+    $isPrerelease = Get-PrereleaseMode -StartsPrerelease $startsPrerelease `
+        -EndsPrerelease $endsPrerelease -LatestStable $latestStable `
+        -LatestPrerelease $latestPrerelease
+    if (-not $wasPrereleaseMode) {
+        $latestPrerelease = $null
+    }
 
     Resolve-PackageVersion -BaseVersion $BaseVersion -LatestForPr $latestForPr `
         -IsPrerelease $isPrerelease -LatestStable $latestStable `

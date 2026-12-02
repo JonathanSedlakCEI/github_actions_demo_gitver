@@ -47,16 +47,17 @@ $history = @(
     [pscustomobject]@{ name = '10.0.1' }
     [pscustomobject]@{ name = '10.0.0' }
 )
-Assert-Equal '10.0.2-prerelease-02' (Get-LatestPublishedVersion $history) 'latest published version'
 Assert-Equal '10.0.1' (Get-LatestStableVersion $history) 'latest stable version'
+Assert-Equal '10.0.2-prerelease-02' (Get-LatestPrereleaseVersion $history) 'latest prerelease version'
 Assert-Equal '10.0.10' (Get-LatestStableVersion @(
     [pscustomobject]@{ name = '10.0.9' }
     [pscustomobject]@{ name = '10.0.10' }
 )) 'numeric latest stable version'
-Assert-True (Get-PrereleaseMode $true $false '10.0.1') 'prerelease transition starts'
-Assert-True (Get-PrereleaseMode $false $false '10.0.2-prerelease-02') 'prerelease mode persists'
-Assert-True (-not (Get-PrereleaseMode $false $true '10.0.2-prerelease-02')) 'stable transition ends prerelease'
-Assert-True (-not (Get-PrereleaseMode $false $false '10.0.1')) 'stable mode persists'
+Assert-True (Get-PrereleaseMode $true $false '10.0.1' $null) 'prerelease transition starts'
+Assert-True (Get-PrereleaseMode $false $false '10.0.2' '10.0.2-prerelease-02') 'prerelease mode persists at stable base version'
+Assert-True (Test-PublishedPrereleaseMode '10.0.2' '10.0.2-prerelease-02') 'published prerelease is active at stable base version'
+Assert-True (-not (Get-PrereleaseMode $false $true '10.0.2' '10.0.2-prerelease-02')) 'stable transition ends prerelease'
+Assert-True (-not (Get-PrereleaseMode $false $false '10.0.3' '10.0.2-prerelease-02')) 'stable mode persists after patch advance'
 Assert-True (ConvertTo-BooleanArgument 'true' 'test') 'true workflow argument'
 Assert-True (-not (ConvertTo-BooleanArgument 'false' 'test')) 'false workflow argument'
 Assert-Throws { ConvertTo-BooleanArgument 'yes' 'test' } 'invalid workflow boolean'
@@ -67,19 +68,23 @@ $ordinary = Resolve-PackageVersion '10.0.0' $null $false $stableVersion $false $
 $sequence += $ordinary
 $stableVersion = $ordinary
 
-$prereleaseMode = Get-PrereleaseMode $true $false $ordinary
+$prereleaseMode = Get-PrereleaseMode $true $false $stableVersion $null
 $prereleaseOne = Resolve-PackageVersion '10.0.0' $null $prereleaseMode $stableVersion $false $null
 $sequence += $prereleaseOne
-$prereleaseMode = Get-PrereleaseMode $false $false $prereleaseOne
-$prereleaseTwo = Resolve-PackageVersion '10.0.0' $null $prereleaseMode $stableVersion $false $prereleaseOne
+$latestPre = Get-LatestPrereleaseVersion @(
+    [pscustomobject]@{ name = $prereleaseOne }
+    [pscustomobject]@{ name = $stableVersion }
+)
+$prereleaseMode = Get-PrereleaseMode $false $false $stableVersion $latestPre
+$prereleaseTwo = Resolve-PackageVersion '10.0.0' $null $prereleaseMode $stableVersion $false $latestPre
 $sequence += $prereleaseTwo
 
-$stableMode = Get-PrereleaseMode $false $true $prereleaseTwo
+$stableMode = Get-PrereleaseMode $false $true $stableVersion $latestPre
 $stableRelease = Resolve-PackageVersion '10.0.0' $null $stableMode $stableVersion $false $null
 $sequence += $stableRelease
 $stableVersion = $stableRelease
 $ordinaryAfterStable = Resolve-PackageVersion '10.0.0' $null `
-    (Get-PrereleaseMode $false $false $stableRelease) $stableVersion $false $null
+    (Get-PrereleaseMode $false $false $stableVersion $latestPre) $stableVersion $false $null
 $sequence += $ordinaryAfterStable
 $breakingRelease = Resolve-PackageVersion '10.0.0' $null $false `
     $ordinaryAfterStable $true $null
@@ -96,6 +101,43 @@ $expectedSequence = @(
 if (Compare-Object $expectedSequence $sequence) {
     throw "Release sequence mismatch. Expected '$($expectedSequence -join ', ')', got '$($sequence -join ', ')'."
 }
+
+$crossPrHistory = @(
+    [pscustomobject]@{ name = '10.1.2' }
+    [pscustomobject]@{ name = '10.1.2-prerelease-01' }
+)
+$crossPrStable = Get-LatestStableVersion $crossPrHistory
+$crossPrLatestPre = Get-LatestPrereleaseVersion $crossPrHistory
+$crossPrMode = Get-PrereleaseMode $false $false $crossPrStable $crossPrLatestPre
+Assert-True $crossPrMode 'cross-PR prerelease mode survives stable version sorting first'
+$crossPrNext = Resolve-PackageVersion '10.1.0' $null $crossPrMode `
+    $crossPrStable $false $crossPrLatestPre
+Assert-Equal '10.1.2-prerelease-02' $crossPrNext 'cross-PR prerelease counter'
+
+$crossPrHistory = @(
+    [pscustomobject]@{ name = $crossPrNext }
+    [pscustomobject]@{ name = '10.1.2' }
+    [pscustomobject]@{ name = '10.1.2-prerelease-01' }
+)
+$crossPrLatestPre = Get-LatestPrereleaseVersion $crossPrHistory
+$crossPrContinuedMode = Get-PrereleaseMode $false $false $crossPrStable $crossPrLatestPre
+Assert-True $crossPrContinuedMode 'prerelease mode persists across another PR'
+$crossPrContinued = Resolve-PackageVersion '10.1.0' $null $crossPrContinuedMode `
+    $crossPrStable $false $crossPrLatestPre
+Assert-Equal '10.1.2-prerelease-03' $crossPrContinued 'cross-PR prerelease increments globally'
+
+$crossPrStableMode = Get-PrereleaseMode $false $true $crossPrStable $crossPrLatestPre
+$crossPrStableNext = Resolve-PackageVersion '10.1.0' $null $crossPrStableMode `
+    $crossPrStable $false $null
+Assert-Equal '10.1.3' $crossPrStableNext 'stable exits prerelease to next patch'
+$afterExitMode = Get-PrereleaseMode $false $false $crossPrStableNext $crossPrLatestPre
+Assert-True (-not $afterExitMode) 'prerelease mode remains off after stable exit'
+Assert-Equal '10.1.4' `
+    (Resolve-PackageVersion '10.1.0' $null $afterExitMode $crossPrStableNext $false $null) `
+    'post-exit ordinary stable patch'
+$newPreAfterExit = Resolve-PackageVersion '10.1.0' $null $true `
+    $crossPrStableNext $false $null
+Assert-Equal '10.1.3-prerelease-01' $newPreAfterExit 'new prerelease starts at latest stable after exit'
 
 $packageStream = [IO.MemoryStream]::new()
 $packageArchive = [IO.Compression.ZipArchive]::new(
