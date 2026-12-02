@@ -1,27 +1,35 @@
 name: Publish NuGet package
 
+# Run after a pull request into main has been closed, with the publish job
+# further guarded to ensure only merged pull requests are processed.
 on:
   pull_request:
     branches: [main]
     types: [closed]
 
+# Keep repository permissions read-only unless a specific job needs more access.
 permissions:
   contents: read
 
 jobs:
   publish:
+    # Publish only the commit from a pull request that was actually merged.
     if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
+      # Check out the merge commit while retaining full history and tags for
+      # GitVersion and package-history lookups.
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
           fetch-tags: true
 
+      # Read the project's target framework major version so later setup actions
+      # install a compatible .NET SDK and seed the GitVersion baseline.
       - name: Read target .NET major version
         id: framework
         shell: bash
@@ -33,20 +41,26 @@ jobs:
           fi
           echo "major=$framework" >> "$GITHUB_OUTPUT"
 
+      # Install the matching .NET SDK feature band for the project.
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: ${{ steps.framework.outputs.major }}.x
 
+      # Install the GitVersion executable used to derive semantic version fields.
       - uses: gittools/actions/gitversion/setup@v4
         with:
           versionSpec: 6.x
 
+      # Calculate the merge commit's semantic version and use the target framework
+      # major as the next-version baseline.
       - uses: gittools/actions/gitversion/execute@v4
         id: gitversion
         with:
           overrideConfig: |
             next-version=${{ steps.framework.outputs.major }}.0.0
 
+      # Resolve the final package version by checking PR labels, tags, and
+      # previously published stable or prerelease packages.
       - name: Resolve package version
         id: package-version
         env:
@@ -93,6 +107,7 @@ jobs:
             -BreakingChange "$is_breaking_change")
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # Build the release package and embed the resolved version and PR metadata.
       - name: Pack NuGet package
         run: >-
           dotnet pack src/GitVersionNuGetDemo/GitVersionNuGetDemo.csproj
@@ -101,6 +116,7 @@ jobs:
           -p:PackageVersion="${{ steps.package-version.outputs.version }}"
           -p:PackageTags="github-actions-demo pr-${{ github.event.pull_request.number }}"
 
+      # Push the generated package to GitHub Packages, skipping existing duplicates.
       - name: Publish to GitHub Packages
         env:
           GITHUB_TOKEN: ${{ github.token }}
