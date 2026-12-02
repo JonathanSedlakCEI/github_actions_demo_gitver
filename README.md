@@ -1,10 +1,28 @@
 # GitVersion NuGet demo
 
-This repository contains a small .NET 10 library and publishes it to GitHub
-Packages when a pull request is merged into `main`. The package major version is
-derived from the target framework major version. Ordinary merged changes
-increment the patch from the latest stable package. A `breaking-change` tag
-increments the minor and resets the patch to `0`.
+This repository contains three independently versioned .NET libraries and
+publishes affected packages to GitHub Packages when a pull request is merged
+into `main`. Each package uses its own package history. The package major
+version is derived from that project's target framework major version.
+Ordinary merged changes increment the patch from the latest stable package. A
+project's `breaking-change_<project>` control increments its minor and resets
+the patch to `0`.
+
+## Projects
+
+| Project | Project folder | Package ID |
+| --- | --- | --- |
+| prj1 (existing project) | `prj1` | `GitVersionNuGetDemo` |
+| prj2 | `prj2` | `GitVersionNuGetDemo.Prj2` |
+| prj3 | `prj3` | `GitVersionNuGetDemo.Prj3` |
+
+Each project folder contains its own `.gitignore`, README, solution, and .NET
+project. Shared release configuration and workflow code remain at the
+repository root. The project list is maintained in `.github/projects.json`.
+The workflow compares the pull request's base and head commits and versions,
+packs, and publishes only the project directories with changed files. For
+example, a `prerelease_prj1` label starts prerelease mode for prj1 only; a
+change to prj2 still resolves against prj2's own package history.
 
 ## Version flow
  
@@ -18,63 +36,79 @@ releases and increment the patch from the latest stable package:
 10.0.1 -> 10.0.2 -> prerelease mode -> stable release -> 10.0.4
 ``` 
 
-The `prerelease`, `stable`, and `breaking-change` controls can be Git tags or
-GitHub pull request labels:
+Each project's controls can be Git tags or GitHub pull request labels:
+
+| Project | Prerelease | Stable | Breaking change |
+| --- | --- | --- | --- |
+| prj1 | `prerelease_prj1` | `stable_prj1` | `breaking-change_prj1` |
+| prj2 | `prerelease_prj2` | `stable_prj2` | `breaking-change_prj2` |
+| prj3 | `prerelease_prj3` | `stable_prj3` | `breaking-change_prj3` |
  
-- `prerelease` starts prerelease mode.
-- `stable` ends prerelease mode and publishes the next stable patch.
-- `breaking-change` advances the minor and resets the patch to `0`.
+- `prerelease_<project>` starts prerelease mode for that project.
+- `stable_<project>` ends only that project's prerelease mode and publishes its
+  next stable patch.
+- `breaking-change_<project>` advances only that project's minor and resets
+  its patch to `0`.
 
 If a control is a Git tag, it must point to the exact latest commit in the pull
-request. Apply labels to the pull request before it is merged. For example:
+request. Apply labels to the pull request before it is merged. For example,
+start prj1 prerelease mode with:
 
 ```sh 
-git tag --force prerelease <latest-pr-commit>
-git push --force origin refs/tags/prerelease
+git tag --force prerelease_prj1 <latest-pr-commit>
+git push --force origin refs/tags/prerelease_prj1
 ```
   
 ```text
 prerelease mode starts: 10.0.2-prerelease-01
 untagged/unlabeled merge: 10.0.2-prerelease-02
 untagged/unlabeled merge: 10.0.2-prerelease-03
-'stable' tag or label:      10.0.3
+'stable_prj1' tag or label: 10.0.3
 untagged/unlabeled merge: 10.0.4
-'breaking-change' tag or label: 10.1.0
+'breaking-change_prj1' tag or label: 10.1.0
 ``` 
 
 Once prerelease mode starts, subsequent merged pull requests remain
 prereleases and increment the suffix even if they do not have the
-`prerelease` tag or label. `stable` always wins over `prerelease` when both
-controls are present. The stable-tagged or labeled merge publishes the next
-stable patch and exits prerelease mode.
+`prerelease_<project>` tag or label. A project's `stable_<project>` always
+wins over its `prerelease_<project>` control when both are present. The
+stable-tagged or labeled merge publishes the next stable patch and exits
+prerelease mode for that project only.
 
 The following complete example starts at `10.0.1`:
 
 ```text
 10.0.1
   -> 10.0.2 (ordinary merged PR)
-  -> 10.0.2-prerelease-01 (prerelease tag or label)
+  -> 10.0.2-prerelease-01 (prerelease_prj1 tag or label)
   -> 10.0.2-prerelease-02 (ordinary merged PR)
-  -> 10.0.3 (stable tag or label)
+  -> 10.0.3 (stable_prj1 tag or label)
   -> 10.0.4 (ordinary merged PR)
-  -> 10.1.0 (breaking-change tag or label)
-```
- 
-```sh
-git tag --force stable <latest-pr-commit>
-git push --force origin refs/tags/stable
-git tag --force breaking-change <latest-pr-commit>
-git push --force origin refs/tags/breaking-change
+  -> 10.1.0 (breaking-change_prj1 tag or label)
 ```
 
-The first prerelease reuses the latest stable major, minor, and patch, then
+These histories stay isolated. If prj1 has published
+`10.0.2-prerelease-01`, the next prj1 release can be
+`10.0.2-prerelease-02`; prj2 with latest stable `10.0.4` remains in stable
+mode and its next release is `10.0.5`.
+ 
+```sh
+git tag --force stable_prj1 <latest-pr-commit>
+git push --force origin refs/tags/stable_prj1
+git tag --force breaking-change_prj1 <latest-pr-commit>
+git push --force origin refs/tags/breaking-change_prj1
+```
+
+For each project, the first prerelease reuses its latest stable major, minor,
+and patch, then
 adds `-prerelease-01`. Each later prerelease increments the suffix from the
 highest published prerelease version, even if the package feed lists a stable
 release with the same base version first. Prerelease mode remains active while
-that prerelease base is at or ahead of the latest stable version; a `stable`
-tag or label advances the stable patch past it and ends prerelease mode. Stable
-merges advance the stable patch once, while a
-`breaking-change` stable merge advances the minor and resets patch to `0`.
+that prerelease base is at or ahead of the latest stable version; a
+`stable_<project>` tag or label advances the stable patch past it and ends
+prerelease mode. Stable merges advance the stable patch once, while a
+`breaking-change_<project>` stable merge advances the minor and resets patch
+to `0`.
 Published packages retain the PR number in NuGet tags so per-PR reruns can be
 resolved.
 

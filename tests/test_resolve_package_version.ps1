@@ -1,5 +1,8 @@
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot '..\.github\scripts\resolve_package_version.ps1')
+$repositoryRoot = Split-Path -Parent $PSScriptRoot
+$scriptsDirectory = Join-Path (Join-Path $repositoryRoot '.github') 'scripts'
+. (Join-Path $scriptsDirectory 'resolve_package_version.ps1')
+. (Join-Path $scriptsDirectory 'project_config.ps1')
 
 function Assert-Equal {
     param($Expected, $Actual, [string]$Name)
@@ -138,6 +141,73 @@ Assert-Equal '10.1.4' `
 $newPreAfterExit = Resolve-PackageVersion '10.1.0' $null $true `
     $crossPrStableNext $false $null
 Assert-Equal '10.1.3-prerelease-01' $newPreAfterExit 'new prerelease starts at latest stable after exit'
+
+$projects = Get-ProjectConfiguration
+Assert-Equal 3 $projects.Count 'configured project count'
+Assert-Equal 'GitVersionNuGetDemo' $projects[0].packageId 'prj1 keeps existing package ID'
+Assert-Equal 'GitVersionNuGetDemo.Prj2' $projects[1].packageId 'prj2 package ID'
+Assert-Equal 'GitVersionNuGetDemo.Prj3' $projects[2].packageId 'prj3 package ID'
+foreach ($project in $projects) {
+    foreach ($path in @(
+        "$($project.directory)/.gitignore",
+        "$($project.directory)/README.md",
+        $project.projectFile,
+        $project.solutionFile
+    )) {
+        Assert-True (Test-Path -LiteralPath (Join-Path $repositoryRoot $path)) `
+            "$($project.name) project structure contains $path"
+    }
+}
+$affectedProjects = @(
+    Get-AffectedProjects -Projects $projects -ChangedPaths @(
+        'prj2/Greeting.cs',
+        'prj3/Prj3.csproj',
+        'prj20/NotAProject.cs',
+        'README.md'
+    )
+)
+Assert-Equal 'prj2,prj3' (($affectedProjects | ForEach-Object { $_.name }) -join ',') `
+    'affected-project filtering'
+$project1Controls = Get-ProjectLabelControls 'prj1' @(
+    'prerelease_prj1',
+    'stable_prj2',
+    'breaking-change_prj3'
+)
+$project2Controls = Get-ProjectLabelControls 'prj2' @(
+    'prerelease_prj1',
+    'stable_prj2',
+    'breaking-change_prj3'
+)
+$project3Controls = Get-ProjectLabelControls 'prj3' @(
+    'prerelease_prj1',
+    'stable_prj2',
+    'breaking-change_prj3'
+)
+Assert-True $project1Controls.Prerelease 'prj1 prerelease label selection'
+Assert-True (-not $project1Controls.Stable) 'prj1 ignores prj2 stable label'
+Assert-True $project2Controls.Stable 'prj2 stable label selection'
+Assert-True (-not $project2Controls.Prerelease) 'prj2 ignores prj1 prerelease label'
+Assert-True $project3Controls.BreakingChange 'prj3 breaking-change label selection'
+Assert-True (-not $project3Controls.Stable) 'prj3 ignores prj2 stable label'
+
+$prj1History = @(
+    [pscustomobject]@{ name = '10.1.2' }
+    [pscustomobject]@{ name = '10.1.2-prerelease-01' }
+)
+$prj2History = @(
+    [pscustomobject]@{ name = '10.0.4' }
+)
+$prj1Stable = Get-LatestStableVersion $prj1History
+$prj1LatestPre = Get-LatestPrereleaseVersion $prj1History
+$prj1Mode = Get-PrereleaseMode $false $false $prj1Stable $prj1LatestPre
+$prj1Next = Resolve-PackageVersion '10.0.0' $null $prj1Mode $prj1Stable $false $prj1LatestPre
+$prj2Stable = Get-LatestStableVersion $prj2History
+$prj2LatestPre = Get-LatestPrereleaseVersion $prj2History
+$prj2Mode = Get-PrereleaseMode $false $false $prj2Stable $prj2LatestPre
+$prj2Next = Resolve-PackageVersion '10.0.0' $null $prj2Mode $prj2Stable $false $prj2LatestPre
+Assert-Equal '10.1.2-prerelease-02' $prj1Next 'prj1 independent prerelease history'
+Assert-Equal '10.0.5' $prj2Next 'prj2 independent stable history'
+Assert-True (-not $prj2Mode) 'prj1 prerelease state does not affect prj2'
 
 $packageStream = [IO.MemoryStream]::new()
 $packageArchive = [IO.Compression.ZipArchive]::new(

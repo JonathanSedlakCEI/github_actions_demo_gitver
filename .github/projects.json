@@ -1,0 +1,25 @@
+{
+  "projects": [
+    {
+      "name": "prj1",
+      "directory": "prj1",
+      "projectFile": "prj1/GitVersionNuGetDemo.csproj",
+      "solutionFile": "prj1/prj1.sln",
+      "packageId": "GitVersionNuGetDemo"
+    },
+    {
+      "name": "prj2",
+      "directory": "prj2",
+      "projectFile": "prj2/Prj2.csproj",
+      "solutionFile": "prj2/prj2.sln",
+      "packageId": "GitVersionNuGetDemo.Prj2"
+    },
+    {
+      "name": "prj3",
+      "directory": "prj3",
+      "projectFile": "prj3/Prj3.csproj",
+      "solutionFile": "prj3/prj3.sln",
+      "packageId": "GitVersionNuGetDemo.Prj3"
+    }
+  ]
+}
