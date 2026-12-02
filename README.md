@@ -32,7 +32,7 @@ request. Apply labels to the pull request before it is merged. For example:
 git tag --force prerelease <latest-pr-commit>
 git push --force origin refs/tags/prerelease
 ```
-
+ 
 ```text
 prerelease mode starts: 10.0.2-prerelease-01
 untagged/unlabeled merge: 10.0.2-prerelease-02
