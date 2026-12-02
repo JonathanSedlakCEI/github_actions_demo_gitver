@@ -1,38 +1,42 @@
 name: Publish NuGet packages
 
-# Run after a pull request into main has been closed, with publishing guarded
-# further to ensure only merged pull requests are processed.
+# A single main-branch push trigger covers both merged PRs and direct commits,
+# preventing duplicate publishes for a PR merge.
 on:
-  pull_request:
+  push:
     branches: [main]
-    types: [closed]
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   detect-projects:
-    if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     outputs:
       projects: ${{ steps.projects.outputs.projects }}
       has_projects: ${{ steps.projects.outputs.has_projects }}
+      pull_number: ${{ steps.projects.outputs.pull_number }}
+      pull_head_sha: ${{ steps.projects.outputs.pull_head_sha }}
+      pull_labels: ${{ steps.projects.outputs.pull_labels }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Find changed projects
+      - name: Find changed projects and associated pull request
         id: projects
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         shell: bash
         run: |
           projects=$(pwsh -NoLogo -NoProfile -File .github/scripts/project_config.ps1 \
-            -BaseSha "$BASE_SHA" \
+            -BaseSha "$BEFORE_SHA" \
             -HeadSha "$HEAD_SHA")
           echo "projects=$projects" >> "$GITHUB_OUTPUT"
           if [[ "$projects" == "[]" ]]; then
@@ -40,6 +44,14 @@ jobs:
           else
             echo "has_projects=true" >> "$GITHUB_OUTPUT"
           fi
+
+          pr_metadata=$(gh api \
+            -H "Accept: application/vnd.github+json" \
+            "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls" \
+            --jq '[.[] | select(.merged_at != null and .base.ref == "main")] | sort_by(.merged_at) | last // {} | {number: (.number // ""), head_sha: (.head.sha // ""), labels: ([.labels[]?.name] // [])}')
+          echo "pull_number=$(jq -r '.number' <<< "$pr_metadata")" >> "$GITHUB_OUTPUT"
+          echo "pull_head_sha=$(jq -r '.head_sha' <<< "$pr_metadata")" >> "$GITHUB_OUTPUT"
+          echo "pull_labels=$(jq -r '.labels | @base64' <<< "$pr_metadata")" >> "$GITHUB_OUTPUT"
 
   publish:
     needs: detect-projects
@@ -55,7 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           fetch-tags: true
 
@@ -93,55 +105,58 @@ jobs:
           PACKAGE_OWNER: ${{ github.repository_owner }}
           PACKAGE_ID: ${{ matrix.project.packageId }}
           PROJECT_NAME: ${{ matrix.project.name }}
-          PROJECT_FILE: ${{ matrix.project.projectFile }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ needs.detect-projects.outputs.pull_number }}
+          PR_HEAD_SHA: ${{ needs.detect-projects.outputs.pull_head_sha }}
+          PUSH_SHA: ${{ github.sha }}
+          PR_LABELS_B64: ${{ needs.detect-projects.outputs.pull_labels }}
           BASE_VERSION: ${{ steps.gitversion.outputs.majorMinorPatch }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PRERELEASE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, format('prerelease_{0}', matrix.project.name)) }}
-          STABLE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, format('stable_{0}', matrix.project.name)) }}
-          BREAKING_CHANGE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, format('breaking-change_{0}', matrix.project.name)) }}
         shell: bash
         run: |
-          tag_targets_pr_head() {
-            git show-ref --verify --quiet "refs/tags/$1" &&
-              [[ "$(git rev-parse "refs/tags/$1^{commit}")" == "$PR_HEAD_SHA" ]]
-          }
-          if tag_targets_pr_head "prerelease_${PROJECT_NAME}" || [[ "$PRERELEASE_LABEL" == "true" ]]; then
-            is_prerelease=true
-          else
-            is_prerelease=false
+          control_args=(
+            -ProjectName "$PROJECT_NAME"
+            -LabelsBase64 "$PR_LABELS_B64"
+            -CommitSha "$PUSH_SHA"
+          )
+          if [[ -n "$PR_HEAD_SHA" ]]; then
+            control_args+=(-PullRequestHeadSha "$PR_HEAD_SHA")
           fi
-          if tag_targets_pr_head "stable_${PROJECT_NAME}" || [[ "$STABLE_LABEL" == "true" ]]; then
-            is_stable=true
-          else
-            is_stable=false
-          fi
-          if tag_targets_pr_head "breaking-change_${PROJECT_NAME}" || [[ "$BREAKING_CHANGE_LABEL" == "true" ]]; then
-            is_breaking_change=true
-          else
-            is_breaking_change=false
+          controls=$(pwsh -NoLogo -NoProfile -File .github/scripts/project_config.ps1 \
+            "${control_args[@]}")
+          is_prerelease=$(jq -r '.Prerelease' <<< "$controls")
+          is_stable=$(jq -r '.Stable' <<< "$controls")
+          is_breaking_change=$(jq -r '.BreakingChange' <<< "$controls")
+
+          resolver_args=(
+            -Owner "$PACKAGE_OWNER"
+            -PackageId "$PACKAGE_ID"
+            -BaseVersion "$BASE_VERSION"
+            -Prerelease "$is_prerelease"
+            -Stable "$is_stable"
+            -BreakingChange "$is_breaking_change"
+          )
+          if [[ -n "$PR_NUMBER" ]]; then
+            resolver_args+=(-PrNumber "$PR_NUMBER")
           fi
           version=$(pwsh -NoLogo -NoProfile -File .github/scripts/resolve_package_version.ps1 \
-            -Owner "$PACKAGE_OWNER" \
-            -PackageId "$PACKAGE_ID" \
-            -PrNumber "$PR_NUMBER" \
-            -BaseVersion "$BASE_VERSION" \
-            -Prerelease "$is_prerelease" \
-            -Stable "$is_stable" \
-            -BreakingChange "$is_breaking_change")
+            "${resolver_args[@]}")
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Pack NuGet package
         env:
           PROJECT_FILE: ${{ matrix.project.projectFile }}
           PACKAGE_VERSION: ${{ steps.package-version.outputs.version }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: >-
-          dotnet pack "$PROJECT_FILE"
-          --configuration Release
-          --output artifacts
-          -p:PackageVersion="$PACKAGE_VERSION"
-          -p:PackageTags="github-actions-demo pr-$PR_NUMBER"
+          PR_NUMBER: ${{ needs.detect-projects.outputs.pull_number }}
+        shell: bash
+        run: |
+          package_tags=github-actions-demo
+          if [[ -n "$PR_NUMBER" ]]; then
+            package_tags+=" pr-$PR_NUMBER"
+          fi
+          dotnet pack "$PROJECT_FILE" \
+            --configuration Release \
+            --output artifacts \
+            -p:PackageVersion="$PACKAGE_VERSION" \
+            -p:PackageTags="$package_tags"
 
       - name: Publish to GitHub Packages
         env:

@@ -39,6 +39,10 @@ Assert-Equal '10.0.2-prerelease-01' (Resolve-PackageVersion '10.0.0' $null $true
 Assert-Equal '10.0.2-prerelease-10' (Resolve-PackageVersion '10.0.0' $null $true '10.0.2' $false '10.0.2-prerelease-09') 'prerelease counter'
 Assert-Equal '10.0.3' (Resolve-PackageVersion '10.0.0' $null $false '10.0.2' $false $null) 'stable after prerelease'
 Assert-Equal '10.0.3' (Resolve-PackageVersion '10.0.0' '10.0.3' $false '10.0.2' $false $null) 'stable PR rerun'
+Assert-Equal $null (Get-LatestVersionForPr `
+    -Versions @([pscustomobject]@{ name = '10.0.2' }) `
+    -BaseAddress '' -PackageId '' -Owner '' -Token '' -PrNumber 0) `
+    'direct main commit skips PR package lookup'
 Assert-Equal '10.1.0' (Resolve-PackageVersion '10.0.0' $null $false '10.0.4' $true $null) 'breaking stable bump'
 Assert-Equal '10.1.0-prerelease-01' (Resolve-PackageVersion '10.0.0' $null $true '10.0.2' $true '10.0.2-prerelease-03') 'breaking prerelease bump'
 Assert-Equal '11.0.0-prerelease-01' (Resolve-PackageVersion '11.0.0' $null $true '10.4.2' $false $null) 'target framework major'
@@ -172,23 +176,35 @@ $project1Controls = Get-ProjectLabelControls 'prj1' @(
     'prerelease_prj1',
     'stable_prj2',
     'breaking-change_prj3'
-)
+) @()
 $project2Controls = Get-ProjectLabelControls 'prj2' @(
     'prerelease_prj1',
     'stable_prj2',
     'breaking-change_prj3'
-)
+) @()
 $project3Controls = Get-ProjectLabelControls 'prj3' @(
     'prerelease_prj1',
     'stable_prj2',
     'breaking-change_prj3'
-)
+) @()
 Assert-True $project1Controls.Prerelease 'prj1 prerelease label selection'
 Assert-True (-not $project1Controls.Stable) 'prj1 ignores prj2 stable label'
 Assert-True $project2Controls.Stable 'prj2 stable label selection'
 Assert-True (-not $project2Controls.Prerelease) 'prj2 ignores prj1 prerelease label'
 Assert-True $project3Controls.BreakingChange 'prj3 breaking-change label selection'
 Assert-True (-not $project3Controls.Stable) 'prj3 ignores prj2 stable label'
+$directCommitControls = Get-ProjectLabelControls 'prj1' @() @('prerelease_prj1')
+$mergedPrControls = Get-ProjectLabelControls 'prj1' @('stable_prj1') @()
+$commitTagControls = Get-ProjectLabelControls 'prj2' @() @('breaking-change_prj2')
+Assert-True $directCommitControls.Prerelease 'direct commit project tag selects control'
+Assert-True $mergedPrControls.Stable 'merged PR project label selects control'
+Assert-True $commitTagControls.BreakingChange 'direct commit breaking tag selects control'
+
+$workflowText = Get-Content -LiteralPath (Join-Path $repositoryRoot '.github\workflows\publish-nuget.yml') -Raw
+Assert-True ($workflowText -match '(?m)^  push:\s*$') 'main publishing has a push trigger'
+Assert-True ($workflowText -notmatch '(?m)^  pull_request:') 'single push trigger avoids duplicate PR-merge publishing'
+Assert-True ($workflowText -match '(?m)^\s+branches:\s*\[main\]') 'publishing push is restricted to main'
+Assert-True ($workflowText -match 'pull-requests:\s*read') 'PR label lookup has read permission'
 
 $prj1History = @(
     [pscustomobject]@{ name = '10.1.2' }

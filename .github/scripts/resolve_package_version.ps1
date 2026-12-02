@@ -589,7 +589,7 @@ function Get-LatestVersionForPr {
         [int]$PrNumber
     )
 
-    if ($Versions.Count -eq 0) {
+    if ($PrNumber -le 0 -or $Versions.Count -eq 0) {
         return $null
     }
 

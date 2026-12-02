@@ -1,7 +1,11 @@
 [CmdletBinding()]
 param(
     [string]$BaseSha,
-    [string]$HeadSha
+    [string]$HeadSha,
+    [string]$ProjectName,
+    [string]$LabelsBase64 = 'W10=',
+    [string]$PullRequestHeadSha = '',
+    [string]$CommitSha = ''
 )
 
 # Loads and validates the repository's independently versioned project list.
@@ -54,29 +58,52 @@ function Get-AffectedProjects {
     }
 }
 
-# Selects this project's release controls without inheriting labels from peers.
+# Selects this project's release controls from its labels and exact-commit tags.
 function Get-ProjectLabelControls {
     param(
         [Parameter(Mandatory = $true)][string]$ProjectName,
-        [AllowEmptyCollection()][string[]]$Labels
+        [AllowEmptyCollection()][string[]]$Labels,
+        [AllowEmptyCollection()][string[]]$Tags
     )
 
     [pscustomobject]@{
-        Prerelease = $Labels -contains "prerelease_$ProjectName"
-        Stable = $Labels -contains "stable_$ProjectName"
-        BreakingChange = $Labels -contains "breaking-change_$ProjectName"
+        Prerelease = ($Labels -contains "prerelease_$ProjectName") -or
+            ($Tags -contains "prerelease_$ProjectName")
+        Stable = ($Labels -contains "stable_$ProjectName") -or
+            ($Tags -contains "stable_$ProjectName")
+        BreakingChange = ($Labels -contains "breaking-change_$ProjectName") -or
+            ($Tags -contains "breaking-change_$ProjectName")
     }
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    if ([string]::IsNullOrWhiteSpace($BaseSha) -or [string]::IsNullOrWhiteSpace($HeadSha)) {
-        throw 'BaseSha and HeadSha are required.'
+    if (-not [string]::IsNullOrWhiteSpace($ProjectName)) {
+        $labelsJson = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($LabelsBase64))
+        $labels = @((ConvertFrom-Json -InputObject $labelsJson))
+        $tags = @()
+        foreach ($commit in @($PullRequestHeadSha, $CommitSha)) {
+            if (-not [string]::IsNullOrWhiteSpace($commit)) {
+                $tags += @(git tag --points-at $commit)
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Could not read tags for commit '$commit'."
+                }
+            }
+        }
+        Get-ProjectLabelControls -ProjectName $ProjectName -Labels $labels -Tags $tags |
+            ConvertTo-Json -Compress
     }
-
-    $changedPaths = @(git diff --name-only $BaseSha $HeadSha)
-    if ($LASTEXITCODE -ne 0) {
-        throw "Could not compare pull request commits '$BaseSha' and '$HeadSha'."
+    elseif ([string]::IsNullOrWhiteSpace($BaseSha) -or [string]::IsNullOrWhiteSpace($HeadSha)) {
+        throw 'BaseSha and HeadSha are required unless ProjectName is supplied.'
     }
-    $affected = @(Get-AffectedProjects -Projects (Get-ProjectConfiguration) -ChangedPaths $changedPaths)
-    ConvertTo-Json -InputObject $affected -Compress -Depth 4
+    elseif ($BaseSha -match '^0+$') {
+        ConvertTo-Json -InputObject (Get-ProjectConfiguration) -Compress -Depth 4
+    }
+    else {
+        $changedPaths = @(git diff --name-only $BaseSha $HeadSha)
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not compare pull request commits '$BaseSha' and '$HeadSha'."
+        }
+        $affected = @(Get-AffectedProjects -Projects (Get-ProjectConfiguration) -ChangedPaths $changedPaths)
+        ConvertTo-Json -InputObject $affected -Compress -Depth 4
+    }
 }
