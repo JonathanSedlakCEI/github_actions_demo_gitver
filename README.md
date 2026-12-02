@@ -7,7 +7,7 @@ increment the patch from the latest stable package. A `breaking-change` tag
 increments the minor and resets the patch to `0`.
 
 ## Version flow
-
+ 
 Publishing is triggered only after a pull request is merged into `main`. A
 version is never advanced by pushing a tag or label.
  
