@@ -10,7 +10,7 @@ increments the minor and resets the patch to `0`.
 
 Publishing is triggered only after a pull request is merged into `main`. A
 version is never advanced by pushing a tag or label.
-
+ 
 Without a transition control, merged pull requests publish ordinary stable
 releases and increment the patch from the latest stable package:
 
