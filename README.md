@@ -16,7 +16,7 @@ releases and increment the patch from the latest stable package:
  
 ```text
 10.0.1 -> 10.0.2 -> prerelease mode -> stable release -> 10.0.4
-```
+``` 
 
 The `prerelease`, `stable`, and `breaking-change` controls can be Git tags or
 GitHub pull request labels:
