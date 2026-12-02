@@ -101,7 +101,7 @@ These histories stay isolated. If prj1 has published
 `10.0.2-prerelease-01`, the next prj1 release can be
 `10.0.2-prerelease-02`; prj2 with latest stable `10.0.4` remains in stable
 mode and its next release is `10.0.5`.
- 
+  
 ```sh
 git tag --force stable_prj1 <latest-pr-commit>
 git push --force origin refs/tags/stable_prj1
