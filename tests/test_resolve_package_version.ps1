@@ -1,0 +1,200 @@
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\.github\scripts\resolve_package_version.ps1')
+
+function Assert-Equal {
+    param($Expected, $Actual, [string]$Name)
+
+    if ($Expected -cne $Actual) {
+        throw "$Name failed. Expected '$Expected', got '$Actual'."
+    }
+}
+
+function Assert-True {
+    param([bool]$Condition, [string]$Name)
+
+    if (-not $Condition) {
+        throw "$Name failed."
+    }
+}
+
+function Assert-Throws {
+    param([scriptblock]$Action, [string]$Name)
+
+    try {
+        & $Action
+    }
+    catch {
+        return
+    }
+
+    throw "$Name failed: expected an exception."
+}
+
+Assert-Equal '10.0.1' (Resolve-PackageVersion '10.0.1' $null $false $null $false $null) 'initial baseline'
+Assert-Equal '10.0.2' (Resolve-PackageVersion '10.0.0' $null $false '10.0.1' $false $null) 'ordinary stable patch'
+Assert-Equal '10.0.2-prerelease-01' (Resolve-PackageVersion '10.0.0' $null $true '10.0.2' $false $null) 'first prerelease'
+Assert-Equal '10.0.2-prerelease-10' (Resolve-PackageVersion '10.0.0' $null $true '10.0.2' $false '10.0.2-prerelease-09') 'prerelease counter'
+Assert-Equal '10.0.3' (Resolve-PackageVersion '10.0.0' $null $false '10.0.2' $false $null) 'stable after prerelease'
+Assert-Equal '10.0.3' (Resolve-PackageVersion '10.0.0' '10.0.3' $false '10.0.2' $false $null) 'stable PR rerun'
+Assert-Equal '10.1.0' (Resolve-PackageVersion '10.0.0' $null $false '10.0.4' $true $null) 'breaking stable bump'
+Assert-Equal '10.1.0-prerelease-01' (Resolve-PackageVersion '10.0.0' $null $true '10.0.2' $true '10.0.2-prerelease-03') 'breaking prerelease bump'
+Assert-Equal '11.0.0-prerelease-01' (Resolve-PackageVersion '11.0.0' $null $true '10.4.2' $false $null) 'target framework major'
+Assert-Throws { Resolve-PackageVersion 'not-a-version' $null $false $null $false $null } 'invalid version'
+
+$history = @(
+    [pscustomobject]@{ name = '10.0.2-prerelease-02' }
+    [pscustomobject]@{ name = '10.0.2-prerelease-01' }
+    [pscustomobject]@{ name = '10.0.1' }
+    [pscustomobject]@{ name = '10.0.0' }
+)
+Assert-Equal '10.0.2-prerelease-02' (Get-LatestPublishedVersion $history) 'latest published version'
+Assert-Equal '10.0.1' (Get-LatestStableVersion $history) 'latest stable version'
+Assert-Equal '10.0.10' (Get-LatestStableVersion @(
+    [pscustomobject]@{ name = '10.0.9' }
+    [pscustomobject]@{ name = '10.0.10' }
+)) 'numeric latest stable version'
+Assert-True (Get-PrereleaseMode $true $false '10.0.1') 'prerelease transition starts'
+Assert-True (Get-PrereleaseMode $false $false '10.0.2-prerelease-02') 'prerelease mode persists'
+Assert-True (-not (Get-PrereleaseMode $false $true '10.0.2-prerelease-02')) 'stable transition ends prerelease'
+Assert-True (-not (Get-PrereleaseMode $false $false '10.0.1')) 'stable mode persists'
+Assert-True (ConvertTo-BooleanArgument 'true' 'test') 'true workflow argument'
+Assert-True (-not (ConvertTo-BooleanArgument 'false' 'test')) 'false workflow argument'
+Assert-Throws { ConvertTo-BooleanArgument 'yes' 'test' } 'invalid workflow boolean'
+
+$sequence = @()
+$stableVersion = '10.0.1'
+$ordinary = Resolve-PackageVersion '10.0.0' $null $false $stableVersion $false $null
+$sequence += $ordinary
+$stableVersion = $ordinary
+
+$prereleaseMode = Get-PrereleaseMode $true $false $ordinary
+$prereleaseOne = Resolve-PackageVersion '10.0.0' $null $prereleaseMode $stableVersion $false $null
+$sequence += $prereleaseOne
+$prereleaseMode = Get-PrereleaseMode $false $false $prereleaseOne
+$prereleaseTwo = Resolve-PackageVersion '10.0.0' $null $prereleaseMode $stableVersion $false $prereleaseOne
+$sequence += $prereleaseTwo
+
+$stableMode = Get-PrereleaseMode $false $true $prereleaseTwo
+$stableRelease = Resolve-PackageVersion '10.0.0' $null $stableMode $stableVersion $false $null
+$sequence += $stableRelease
+$stableVersion = $stableRelease
+$ordinaryAfterStable = Resolve-PackageVersion '10.0.0' $null `
+    (Get-PrereleaseMode $false $false $stableRelease) $stableVersion $false $null
+$sequence += $ordinaryAfterStable
+$breakingRelease = Resolve-PackageVersion '10.0.0' $null $false `
+    $ordinaryAfterStable $true $null
+$sequence += $breakingRelease
+
+$expectedSequence = @(
+    '10.0.2',
+    '10.0.2-prerelease-01',
+    '10.0.2-prerelease-02',
+    '10.0.3',
+    '10.0.4',
+    '10.1.0'
+)
+if (Compare-Object $expectedSequence $sequence) {
+    throw "Release sequence mismatch. Expected '$($expectedSequence -join ', ')', got '$($sequence -join ', ')'."
+}
+
+$packageStream = [IO.MemoryStream]::new()
+$packageArchive = [IO.Compression.ZipArchive]::new(
+    $packageStream,
+    [IO.Compression.ZipArchiveMode]::Create,
+    $true
+)
+$nuspecEntry = $packageArchive.CreateEntry('sample.nuspec')
+$nuspecStream = $nuspecEntry.Open()
+$nuspecWriter = New-Object IO.StreamWriter($nuspecStream)
+$nuspecWriter.Write('<package><metadata><tags>github-actions-demo pr-42 prerelease</tags></metadata></package>')
+$nuspecWriter.Dispose()
+$nuspecStream.Dispose()
+$packageArchive.Dispose()
+$packageTags = Read-NuGetPackageTags -PackageContent $packageStream.ToArray()
+$packageStream.Dispose()
+Assert-True ($packageTags -contains 'pr-42') 'NuGet package PR tags'
+Assert-True ($packageTags -contains 'prerelease') 'NuGet package release tags'
+
+$headers = @{
+    Authorization = 'Bearer test-token'
+    Accept = 'application/octet-stream'
+}
+$sameOriginHeaders = Get-HeadersForRedirect $headers `
+    ([uri]'https://nuget.pkg.github.com/owner/package.nupkg') `
+    ([uri]'https://nuget.pkg.github.com/owner/redirected.nupkg')
+Assert-Equal 'Bearer test-token' $sameOriginHeaders.Authorization 'same-origin auth redirect'
+$crossOriginHeaders = Get-HeadersForRedirect $headers `
+    ([uri]'https://nuget.pkg.github.com/owner/package.nupkg') `
+    ([uri]'https://packagesstorage.blob.core.windows.net/package.nupkg')
+Assert-True (-not $crossOriginHeaders.ContainsKey('Authorization')) 'cross-origin auth removal'
+Assert-Equal 'application/octet-stream' $crossOriginHeaders.Accept 'cross-origin other headers'
+
+$redirectHandlerSource = @'
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+
+public sealed class RedirectTestHandler : HttpMessageHandler
+{
+    public readonly List<string> AuthorizationValues = new List<string>();
+
+    protected override Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        AuthorizationValues.Add(
+            request.Headers.Authorization == null
+                ? null
+                : request.Headers.Authorization.ToString());
+
+        var response = new HttpResponseMessage();
+        if (request.RequestUri.AbsolutePath.EndsWith("/start-same"))
+        {
+            response.StatusCode = HttpStatusCode.Redirect;
+            response.Headers.Location = new System.Uri("/capture", System.UriKind.Relative);
+        }
+        else if (request.RequestUri.AbsolutePath.EndsWith("/start-cross"))
+        {
+            response.StatusCode = HttpStatusCode.Redirect;
+            response.Headers.Location = new System.Uri(
+                "https://packagesstorage.example/capture");
+        }
+        else
+        {
+            response.StatusCode = HttpStatusCode.OK;
+            response.Content = new StringContent(
+                request.Headers.Authorization == null
+                    ? "no-authorization"
+                    : request.Headers.Authorization.ToString());
+        }
+
+        return Task.FromResult(response);
+    }
+}
+'@
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    Add-Type -TypeDefinition $redirectHandlerSource -ReferencedAssemblies 'System.Net.Http'
+}
+else {
+    Add-Type -TypeDefinition $redirectHandlerSource
+}
+
+$sameOriginHandler = New-Object RedirectTestHandler
+$sameOriginResponse = Invoke-HttpGet `
+    -Uri ([uri]'https://nuget.pkg.github.com/owner/start-same') `
+    -Headers @{ Authorization = 'Bearer test-token' } `
+    -HttpHandler $sameOriginHandler
+Assert-Equal 'Bearer test-token' ([Text.Encoding]::UTF8.GetString($sameOriginResponse.Content)) 'same-origin redirect request'
+Assert-Equal 'Bearer test-token' $sameOriginHandler.AuthorizationValues[1] 'same-origin redirect authorization'
+
+$crossOriginHandler = New-Object RedirectTestHandler
+$crossOriginResponse = Invoke-HttpGet `
+    -Uri ([uri]'https://nuget.pkg.github.com/owner/start-cross') `
+    -Headers @{ Authorization = 'Bearer test-token' } `
+    -HttpHandler $crossOriginHandler
+Assert-Equal 'no-authorization' ([Text.Encoding]::UTF8.GetString($crossOriginResponse.Content)) 'cross-origin redirect request'
+Assert-True ($null -eq $crossOriginHandler.AuthorizationValues[1]) 'cross-origin redirect authorization'
+
+Write-Output 'All package version resolver tests passed.'

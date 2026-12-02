@@ -82,15 +82,15 @@ jobs:
           else
             is_breaking_change=false
           fi
-          version=$(python3 .github/scripts/resolve_package_version.py \
-            --owner "$PACKAGE_OWNER" \
-            --owner-type "$PACKAGE_OWNER_TYPE" \
-            --package-id "$PACKAGE_ID" \
-            --pr-number "$PR_NUMBER" \
-            --base-version "$BASE_VERSION" \
-            --prerelease "$is_prerelease" \
-            --stable "$is_stable" \
-            --breaking-change "$is_breaking_change")
+          version=$(pwsh -NoLogo -NoProfile -File .github/scripts/resolve_package_version.ps1 \
+            -Owner "$PACKAGE_OWNER" \
+            -OwnerType "$PACKAGE_OWNER_TYPE" \
+            -PackageId "$PACKAGE_ID" \
+            -PrNumber "$PR_NUMBER" \
+            -BaseVersion "$BASE_VERSION" \
+            -Prerelease "$is_prerelease" \
+            -Stable "$is_stable" \
+            -BreakingChange "$is_breaking_change")
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Pack NuGet package
