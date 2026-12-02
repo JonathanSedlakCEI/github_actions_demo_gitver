@@ -20,7 +20,7 @@ releases and increment the patch from the latest stable package:
 
 The `prerelease`, `stable`, and `breaking-change` controls can be Git tags or
 GitHub pull request labels:
-
+ 
 - `prerelease` starts prerelease mode.
 - `stable` ends prerelease mode and publishes the next stable patch.
 - `breaking-change` advances the minor and resets the patch to `0`.
