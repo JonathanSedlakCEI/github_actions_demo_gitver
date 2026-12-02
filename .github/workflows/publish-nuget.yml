@@ -1,95 +1,122 @@
-name: Publish NuGet package
+name: Publish NuGet packages
 
-# Run after a pull request into main has been closed, with the publish job
-# further guarded to ensure only merged pull requests are processed.
+# Run after a pull request into main has been closed, with publishing guarded
+# further to ensure only merged pull requests are processed.
 on:
   pull_request:
     branches: [main]
     types: [closed]
 
-# Keep repository permissions read-only unless a specific job needs more access.
 permissions:
   contents: read
 
 jobs:
-  publish:
-    # Publish only the commit from a pull request that was actually merged.
+  detect-projects:
     if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
+    outputs:
+      projects: ${{ steps.projects.outputs.projects }}
+      has_projects: ${{ steps.projects.outputs.has_projects }}
     steps:
-      # Check out the merge commit while retaining full history and tags for
-      # GitVersion and package-history lookups.
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
           fetch-tags: true
 
-      # Read the project's target framework major version so later setup actions
-      # install a compatible .NET SDK and seed the GitVersion baseline.
-      - name: Read target .NET major version
-        id: framework
+      - name: Find changed projects
+        id: projects
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
-          framework=$(sed -n 's/.*<TargetFramework>net\([0-9][0-9]*\)\..*<\/TargetFramework>.*/\1/p' src/GitVersionNuGetDemo/GitVersionNuGetDemo.csproj)
+          projects=$(pwsh -NoLogo -NoProfile -File .github/scripts/project_config.ps1 \
+            -BaseSha "$BASE_SHA" \
+            -HeadSha "$HEAD_SHA")
+          echo "projects=$projects" >> "$GITHUB_OUTPUT"
+          if [[ "$projects" == "[]" ]]; then
+            echo "has_projects=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_projects=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    needs: detect-projects
+    if: needs.detect-projects.outputs.has_projects == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ${{ fromJSON(needs.detect-projects.outputs.projects) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Read target .NET major version
+        id: framework
+        env:
+          PROJECT_FILE: ${{ matrix.project.projectFile }}
+        shell: bash
+        run: |
+          framework=$(sed -n 's/.*<TargetFramework>net\([0-9][0-9]*\)\..*<\/TargetFramework>.*/\1/p' "$PROJECT_FILE")
           if [[ -z "$framework" ]]; then
-            echo "Could not determine the target .NET major version." >&2
+            echo "Could not determine the target .NET major version from $PROJECT_FILE." >&2
             exit 1
           fi
           echo "major=$framework" >> "$GITHUB_OUTPUT"
 
-      # Install the matching .NET SDK feature band for the project.
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: ${{ steps.framework.outputs.major }}.x
 
-      # Install the GitVersion executable used to derive semantic version fields.
       - uses: gittools/actions/gitversion/setup@v4
         with:
           versionSpec: 6.x
 
-      # Calculate the merge commit's semantic version and use the target framework
-      # major as the next-version baseline.
       - uses: gittools/actions/gitversion/execute@v4
         id: gitversion
         with:
           overrideConfig: |
             next-version=${{ steps.framework.outputs.major }}.0.0
 
-      # Resolve the final package version by checking PR labels, tags, and
-      # previously published stable or prerelease packages.
       - name: Resolve package version
         id: package-version
         env:
           GH_TOKEN: ${{ github.token }}
           PACKAGE_OWNER: ${{ github.repository_owner }}
-          PACKAGE_ID: GitVersionNuGetDemo
+          PACKAGE_ID: ${{ matrix.project.packageId }}
+          PROJECT_NAME: ${{ matrix.project.name }}
+          PROJECT_FILE: ${{ matrix.project.projectFile }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_VERSION: ${{ steps.gitversion.outputs.majorMinorPatch }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PRERELEASE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'prerelease') }}
-          STABLE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'stable') }}
-          BREAKING_CHANGE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'breaking-change') }}
+          PRERELEASE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, format('prerelease_{0}', matrix.project.name)) }}
+          STABLE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, format('stable_{0}', matrix.project.name)) }}
+          BREAKING_CHANGE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, format('breaking-change_{0}', matrix.project.name)) }}
         shell: bash
         run: |
           tag_targets_pr_head() {
             git show-ref --verify --quiet "refs/tags/$1" &&
               [[ "$(git rev-parse "refs/tags/$1^{commit}")" == "$PR_HEAD_SHA" ]]
           }
-          if tag_targets_pr_head prerelease || [[ "$PRERELEASE_LABEL" == "true" ]]; then
+          if tag_targets_pr_head "prerelease_${PROJECT_NAME}" || [[ "$PRERELEASE_LABEL" == "true" ]]; then
             is_prerelease=true
           else
             is_prerelease=false
           fi
-          if tag_targets_pr_head stable || [[ "$STABLE_LABEL" == "true" ]]; then
+          if tag_targets_pr_head "stable_${PROJECT_NAME}" || [[ "$STABLE_LABEL" == "true" ]]; then
             is_stable=true
           else
             is_stable=false
           fi
-          if tag_targets_pr_head breaking-change || [[ "$BREAKING_CHANGE_LABEL" == "true" ]]; then
+          if tag_targets_pr_head "breaking-change_${PROJECT_NAME}" || [[ "$BREAKING_CHANGE_LABEL" == "true" ]]; then
             is_breaking_change=true
           else
             is_breaking_change=false
@@ -104,21 +131,24 @@ jobs:
             -BreakingChange "$is_breaking_change")
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      # Build the release package and embed the resolved version and PR metadata.
       - name: Pack NuGet package
+        env:
+          PROJECT_FILE: ${{ matrix.project.projectFile }}
+          PACKAGE_VERSION: ${{ steps.package-version.outputs.version }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: >-
-          dotnet pack src/GitVersionNuGetDemo/GitVersionNuGetDemo.csproj
+          dotnet pack "$PROJECT_FILE"
           --configuration Release
           --output artifacts
-          -p:PackageVersion="${{ steps.package-version.outputs.version }}"
-          -p:PackageTags="github-actions-demo pr-${{ github.event.pull_request.number }}"
+          -p:PackageVersion="$PACKAGE_VERSION"
+          -p:PackageTags="github-actions-demo pr-$PR_NUMBER"
 
-      # Push the generated package to GitHub Packages, skipping existing duplicates.
       - name: Publish to GitHub Packages
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          PACKAGE_OWNER: ${{ github.repository_owner }}
         run: >-
           dotnet nuget push artifacts/*.nupkg
-          --source "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json"
+          --source "https://nuget.pkg.github.com/$PACKAGE_OWNER/index.json"
           --api-key "$GITHUB_TOKEN"
           --skip-duplicate
