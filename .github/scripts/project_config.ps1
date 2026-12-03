@@ -1,3 +1,5 @@
+# Loads repository project configuration and determines which projects are affected by changed files.
+# Writes project, change, and pull request details to GitHub Actions outputs.
 [CmdletBinding()]
 param(
     [string]$BaseSha,
