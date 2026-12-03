@@ -5,3 +5,4 @@ A standalone .NET 10 library, packaged as `GitVersionNuGetDemo.Prj3`. Open
 state are tracked separately from prj1 and prj2.
 
 1
+2
