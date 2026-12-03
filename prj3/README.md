@@ -3,4 +3,5 @@
 A standalone .NET 10 library, packaged as `GitVersionNuGetDemo.Prj3`. Open
 `prj3.sln` to build this project independently. Its package version and release
 state are tracked separately from prj1 and prj2.
-     
+
+1
