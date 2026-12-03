@@ -1,3 +1,5 @@
+# Resolves NuGet package versions for pull requests and releases.
+# Queries package feeds and selects stable or prerelease versions while preserving package version ordering.
 [CmdletBinding()]
 param(
     [string]$Owner,
