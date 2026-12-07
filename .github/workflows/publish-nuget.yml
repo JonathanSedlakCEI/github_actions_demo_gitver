@@ -10,6 +10,9 @@ permissions:
   contents: read
   pull-requests: read
 
+env:
+  AZURE_ARTIFACTS_FEED_URL: ${{ vars.AZURE_ARTIFACTS_FEED_URL || 'https://pkgs.dev.azure.com/Orrick/38e62495-9b14-4209-a730-b99b507b1768/_packaging/PackageVersioningPOC/nuget/v3/index.json' }}
+
 jobs:
   detect-projects:
     runs-on: ubuntu-latest
@@ -59,7 +62,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -101,8 +103,6 @@ jobs:
       - name: Resolve package version
         id: package-version
         env:
-          GH_TOKEN: ${{ github.token }}
-          PACKAGE_OWNER: ${{ github.repository_owner }}
           PACKAGE_ID: ${{ matrix.project.packageId }}
           PROJECT_NAME: ${{ matrix.project.name }}
           PR_NUMBER: ${{ needs.detect-projects.outputs.pull_number }}
@@ -110,8 +110,14 @@ jobs:
           PUSH_SHA: ${{ github.sha }}
           PR_LABELS_B64: ${{ needs.detect-projects.outputs.pull_labels }}
           BASE_VERSION: ${{ steps.gitversion.outputs.majorMinorPatch }}
+          AZURE_DEVOPS_TOKEN: ${{ secrets.AZURE_DEVOPS_TOKEN }}
         shell: bash
         run: |
+          if [[ -z "$AZURE_DEVOPS_TOKEN" ]]; then
+            echo "Missing required GitHub Actions secret AZURE_DEVOPS_TOKEN." >&2
+            exit 1
+          fi
+
           control_args=(
             -ProjectName "$PROJECT_NAME"
             -LabelsBase64 "$PR_LABELS_B64"
@@ -127,7 +133,7 @@ jobs:
           is_breaking_change=$(jq -r '.BreakingChange' <<< "$controls")
 
           resolver_args=(
-            -Owner "$PACKAGE_OWNER"
+            -FeedUrl "$AZURE_ARTIFACTS_FEED_URL"
             -PackageId "$PACKAGE_ID"
             -BaseVersion "$BASE_VERSION"
             -Prerelease "$is_prerelease"
@@ -158,12 +164,34 @@ jobs:
             -p:PackageVersion="$PACKAGE_VERSION" \
             -p:PackageTags="$package_tags"
 
-      - name: Publish to GitHub Packages
+      - name: Install Azure Artifacts Credential Provider
+        shell: bash
+        run: sh -c "$(curl -fsSL https://aka.ms/install-artifacts-credprovider.sh)"
+
+      - name: Publish to Azure Artifacts
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PACKAGE_OWNER: ${{ github.repository_owner }}
-        run: >-
-          dotnet nuget push artifacts/*.nupkg
-          --source "https://nuget.pkg.github.com/$PACKAGE_OWNER/index.json"
-          --api-key "$GITHUB_TOKEN"
-          --skip-duplicate
+          AZURE_DEVOPS_TOKEN: ${{ secrets.AZURE_DEVOPS_TOKEN }}
+        shell: bash
+        run: |
+          if [[ -z "$AZURE_DEVOPS_TOKEN" ]]; then
+            echo "Missing required GitHub Actions secret AZURE_DEVOPS_TOKEN." >&2
+            exit 1
+          fi
+          if [[ "$AZURE_ARTIFACTS_FEED_URL" != https://pkgs.dev.azure.com/* ]]; then
+            echo "AZURE_ARTIFACTS_FEED_URL must be an HTTPS Azure Artifacts feed URL." >&2
+            exit 1
+          fi
+          feed_path="${AZURE_ARTIFACTS_FEED_URL#https://pkgs.dev.azure.com/}"
+          organization="${feed_path%%/*}"
+          if [[ -z "$organization" || "$organization" == "$feed_path" ]]; then
+            echo "AZURE_ARTIFACTS_FEED_URL must include an Azure DevOps organization path." >&2
+            exit 1
+          fi
+
+          credentials_json=$(python -c 'import json, os; print(json.dumps({"endpointCredentials":[{"endpoint":os.environ["AZURE_ARTIFACTS_FEED_URL"],"username":"","password":os.environ["AZURE_DEVOPS_TOKEN"]}]}))')
+
+          VSS_NUGET_EXTERNAL_FEED_ENDPOINTS="$credentials_json" \
+            dotnet nuget push artifacts/*.nupkg \
+              --source "$AZURE_ARTIFACTS_FEED_URL" \
+              --api-key AzureDevOps \
+              --skip-duplicate

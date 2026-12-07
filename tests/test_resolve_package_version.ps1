@@ -205,6 +205,16 @@ Assert-True ($workflowText -match '(?m)^  push:\s*$') 'main publishing has a pus
 Assert-True ($workflowText -notmatch '(?m)^  pull_request:') 'single push trigger avoids duplicate PR-merge publishing'
 Assert-True ($workflowText -match '(?m)^\s+branches:\s*\[main\]') 'publishing push is restricted to main'
 Assert-True ($workflowText -match 'pull-requests:\s*read') 'PR label lookup has read permission'
+Assert-True ($workflowText -match 'secrets\.AZURE_DEVOPS_TOKEN') 'PAT secret is wired into workflow'
+Assert-True ($workflowText -match 'VSS_NUGET_EXTERNAL_FEED_ENDPOINTS') `
+    'PAT is passed through Azure Artifacts Credential Provider'
+Assert-True ($workflowText -notmatch 'id-token:\s*write') 'workflow does not request OIDC permission'
+Assert-True ($workflowText -notmatch 'azure/login|az account get-access-token') `
+    'workflow does not use OIDC or Azure CLI token exchange'
+Assert-True ($workflowText -match 'Missing required GitHub Actions secret AZURE_DEVOPS_TOKEN') `
+    'workflow fails explicitly when PAT secret is missing'
+Assert-True ($workflowText -match 'dotnet nuget push') 'Azure Artifacts publishing command'
+Assert-True ($workflowText -notmatch 'GITHUB_ENV') 'PAT is not persisted to later workflow steps'
 
 $prj1History = @(
     [pscustomobject]@{ name = '10.1.2' }
@@ -244,15 +254,19 @@ Assert-True ($packageTags -contains 'pr-42') 'NuGet package PR tags'
 Assert-True ($packageTags -contains 'prerelease') 'NuGet package release tags'
 
 $headers = @{
-    Authorization = 'Bearer test-token'
+    Authorization = Get-PatAuthorizationHeader 'test-token'
     Accept = 'application/octet-stream'
 }
+$decodedPat = [Text.Encoding]::UTF8.GetString(
+    [Convert]::FromBase64String(($headers.Authorization -replace '^Basic ', ''))
+)
+Assert-Equal ':test-token' $decodedPat 'Azure DevOps PAT Basic auth encoding'
 $sameOriginHeaders = Get-HeadersForRedirect $headers `
-    ([uri]'https://nuget.pkg.github.com/owner/package.nupkg') `
-    ([uri]'https://nuget.pkg.github.com/owner/redirected.nupkg')
-Assert-Equal 'Bearer test-token' $sameOriginHeaders.Authorization 'same-origin auth redirect'
+    ([uri]'https://pkgs.dev.azure.com/Orrick/project/package.nupkg') `
+    ([uri]'https://pkgs.dev.azure.com/Orrick/project/redirected.nupkg')
+Assert-Equal $headers.Authorization $sameOriginHeaders.Authorization 'same-origin auth redirect'
 $crossOriginHeaders = Get-HeadersForRedirect $headers `
-    ([uri]'https://nuget.pkg.github.com/owner/package.nupkg') `
+    ([uri]'https://pkgs.dev.azure.com/Orrick/project/package.nupkg') `
     ([uri]'https://packagesstorage.blob.core.windows.net/package.nupkg')
 Assert-True (-not $crossOriginHeaders.ContainsKey('Authorization')) 'cross-origin auth removal'
 Assert-Equal 'application/octet-stream' $crossOriginHeaders.Accept 'cross-origin other headers'
@@ -304,21 +318,52 @@ public sealed class RedirectTestHandler : HttpMessageHandler
 
 public sealed class PackageIndexTestHandler : HttpMessageHandler
 {
-    public int StatusCode = 200;
-    public string Body = "{\"versions\":[\"10.0.2-prerelease-02\",\"10.0.1\",\"10.0.2-prerelease-01\",\"10.0.10\"]}";
-    public string AuthorizationValue;
-    public string RequestedUri;
+    public string ServiceIndexUri;
+    public int ServiceStatusCode = 200;
+    public string ServiceBody = "{\"resources\":[{\"@id\":\"https://pkgs.dev.azure.com/Orrick/38e62495-9b14-4209-a730-b99b507b1768/_packaging/PackageVersioningPOC/nuget/v3/flat2/\",\"@type\":\"PackageBaseAddress/3.0.0\"}]}";
+    public int VersionStatusCode = 200;
+    public string VersionBody = "{\"versions\":[\"10.0.2-prerelease-02\",\"10.0.1\",\"10.0.2-prerelease-01\",\"10.0.10\"]}";
+    public int PackageStatusCode = 200;
+    public byte[] PackageContent;
+    public byte[] UntaggedPackageContent;
+    public string TaggedPackagePathSuffix;
+    public readonly List<string> AuthorizationValues = new List<string>();
+    public readonly List<string> RequestedUris = new List<string>();
 
     protected override Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
-        RequestedUri = request.RequestUri.ToString();
-        AuthorizationValue = request.Headers.Authorization == null
+        RequestedUris.Add(request.RequestUri.ToString());
+        AuthorizationValues.Add(request.Headers.Authorization == null
             ? null
-            : request.Headers.Authorization.ToString();
-        var response = new HttpResponseMessage((HttpStatusCode)StatusCode);
-        response.Content = new StringContent(Body);
+            : request.Headers.Authorization.ToString());
+
+        var uri = request.RequestUri.ToString();
+        HttpResponseMessage response;
+        if (uri == ServiceIndexUri)
+        {
+            response = new HttpResponseMessage((HttpStatusCode)ServiceStatusCode);
+            response.Content = new StringContent(ServiceBody);
+        }
+        else if (uri.EndsWith("/index.json", System.StringComparison.Ordinal))
+        {
+            response = new HttpResponseMessage((HttpStatusCode)VersionStatusCode);
+            response.Content = new StringContent(VersionBody);
+        }
+        else
+        {
+            response = new HttpResponseMessage((HttpStatusCode)PackageStatusCode);
+            var packageContent = PackageContent;
+            if (!string.IsNullOrEmpty(TaggedPackagePathSuffix) &&
+                !request.RequestUri.AbsolutePath.EndsWith(
+                    TaggedPackagePathSuffix,
+                    System.StringComparison.OrdinalIgnoreCase))
+            {
+                packageContent = UntaggedPackageContent;
+            }
+            response.Content = new ByteArrayContent(packageContent ?? new byte[0]);
+        }
         return Task.FromResult(response);
     }
 }
@@ -331,57 +376,173 @@ else {
 }
 
 $sameOriginHandler = New-Object RedirectTestHandler
+$testAuthorization = Get-PatAuthorizationHeader 'test-token'
 $sameOriginResponse = Invoke-HttpGet `
-    -Uri ([uri]'https://nuget.pkg.github.com/owner/start-same') `
-    -Headers @{ Authorization = 'Bearer test-token' } `
+    -Uri ([uri]'https://pkgs.dev.azure.com/Orrick/project/start-same') `
+    -Headers @{ Authorization = $testAuthorization } `
     -HttpHandler $sameOriginHandler
-Assert-Equal 'Bearer test-token' ([Text.Encoding]::UTF8.GetString($sameOriginResponse.Content)) 'same-origin redirect request'
-Assert-Equal 'Bearer test-token' $sameOriginHandler.AuthorizationValues[1] 'same-origin redirect authorization'
+$sameOriginAuth = [Text.Encoding]::UTF8.GetString($sameOriginResponse.Content)
+Assert-Equal ':test-token' ([Text.Encoding]::UTF8.GetString(
+    [Convert]::FromBase64String(($sameOriginAuth -replace '^Basic ', ''))
+)) 'same-origin redirect request'
+Assert-Equal $testAuthorization $sameOriginHandler.AuthorizationValues[1] `
+    'same-origin redirect authorization'
 
 $crossOriginHandler = New-Object RedirectTestHandler
 $crossOriginResponse = Invoke-HttpGet `
-    -Uri ([uri]'https://nuget.pkg.github.com/owner/start-cross') `
-    -Headers @{ Authorization = 'Bearer test-token' } `
+    -Uri ([uri]'https://pkgs.dev.azure.com/Orrick/project/start-cross') `
+    -Headers @{ Authorization = $testAuthorization } `
     -HttpHandler $crossOriginHandler
 Assert-Equal 'no-authorization' ([Text.Encoding]::UTF8.GetString($crossOriginResponse.Content)) 'cross-origin redirect request'
 Assert-True ($null -eq $crossOriginHandler.AuthorizationValues[1]) 'cross-origin redirect authorization'
 
+$feedUrl = 'https://pkgs.dev.azure.com/Orrick/38e62495-9b14-4209-a730-b99b507b1768/_packaging/PackageVersioningPOC/nuget/v3/index.json'
+$originalAzureDevopsToken = $env:AZURE_DEVOPS_TOKEN
+$env:AZURE_DEVOPS_TOKEN = ''
+$FeedUrl = $feedUrl
+$PackageId = 'GitVersionNuGetDemo'
+$BaseVersion = '10.0.0'
+$Prerelease = 'false'
+$Stable = 'false'
+$BreakingChange = 'false'
+$missingTokenMessage = ''
+try {
+    Invoke-Resolver
+}
+catch {
+    $missingTokenMessage = $_.Exception.Message
+}
+finally {
+    $env:AZURE_DEVOPS_TOKEN = $originalAzureDevopsToken
+}
+Assert-True ($missingTokenMessage -match 'AZURE_DEVOPS_TOKEN') `
+    'resolver fails explicitly when PAT secret is missing'
+
 $packageIndexHandler = New-Object PackageIndexTestHandler
+$packageIndexHandler.ServiceIndexUri = $feedUrl
+$baseAddress = Get-PackageBaseAddress -FeedUrl $feedUrl -Token test-token `
+    -HttpHandler $packageIndexHandler
+Assert-Equal 'https://pkgs.dev.azure.com/Orrick/38e62495-9b14-4209-a730-b99b507b1768/_packaging/PackageVersioningPOC/nuget/v3/flat2/' `
+    $baseAddress 'Azure Artifacts package base address'
+Assert-Equal $feedUrl $packageIndexHandler.RequestedUris[0] 'Azure Artifacts service index endpoint'
+Assert-Equal (Get-PatAuthorizationHeader 'test-token') $packageIndexHandler.AuthorizationValues[0] `
+    'Azure Artifacts service index PAT authentication'
 $feedVersions = @(
     Get-PackageVersions `
-        -BaseAddress 'https://nuget.pkg.github.com/owner/download/' `
-        -Owner owner `
+        -BaseAddress $baseAddress `
         -PackageId GitVersionNuGetDemo `
         -Token test-token `
         -HttpHandler $packageIndexHandler
 )
-Assert-Equal 'https://nuget.pkg.github.com/owner/download/gitversionnugetdemo/index.json' `
-    $packageIndexHandler.RequestedUri 'NuGet version index endpoint'
-$expectedCredentials = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('owner:test-token'))
-Assert-Equal "Basic $expectedCredentials" $packageIndexHandler.AuthorizationValue 'NuGet version index authentication'
+Assert-Equal ($baseAddress + 'gitversionnugetdemo/index.json') `
+    $packageIndexHandler.RequestedUris[1] 'Azure Artifacts NuGet version index endpoint'
+Assert-Equal (Get-PatAuthorizationHeader 'test-token') $packageIndexHandler.AuthorizationValues[1] `
+    'Azure Artifacts package version PAT authentication'
 Assert-Equal '10.0.10' $feedVersions[0].name 'NuGet feed versions sorted numerically'
 Assert-Equal '10.0.2-prerelease-02' $feedVersions[1].name 'NuGet feed prerelease ordering'
 
+$packageStream = [IO.MemoryStream]::new()
+$packageArchive = [IO.Compression.ZipArchive]::new(
+    $packageStream,
+    [IO.Compression.ZipArchiveMode]::Create,
+    $true
+)
+$nuspecEntry = $packageArchive.CreateEntry('sample.nuspec')
+$nuspecStream = $nuspecEntry.Open()
+$nuspecWriter = New-Object IO.StreamWriter($nuspecStream)
+$nuspecWriter.Write('<package><metadata><tags>github-actions-demo pr-42 prerelease_prj1</tags></metadata></package>')
+$nuspecWriter.Dispose()
+$nuspecStream.Dispose()
+$packageArchive.Dispose()
+$packageIndexHandler.PackageContent = $packageStream.ToArray()
+$packageIndexHandler.TaggedPackagePathSuffix = '/gitversionnugetdemo/10.0.2-prerelease-02/gitversionnugetdemo.10.0.2-prerelease-02.nupkg'
+$packageTags = @(
+    Get-PackageTags -BaseAddress $baseAddress -PackageId GitVersionNuGetDemo `
+        -Version '10.0.2-prerelease-02' -Token test-token -HttpHandler $packageIndexHandler
+)
+$packageStream.Dispose()
+Assert-True ($packageTags -contains 'pr-42') 'Azure Artifacts package provenance tag'
+Assert-True ($packageTags -contains 'prerelease_prj1') 'Azure Artifacts package control tag'
+
+$untaggedPackageStream = [IO.MemoryStream]::new()
+$untaggedPackageArchive = [IO.Compression.ZipArchive]::new(
+    $untaggedPackageStream,
+    [IO.Compression.ZipArchiveMode]::Create,
+    $true
+)
+$untaggedNuspecEntry = $untaggedPackageArchive.CreateEntry('sample.nuspec')
+$untaggedNuspecStream = $untaggedNuspecEntry.Open()
+$untaggedNuspecWriter = New-Object IO.StreamWriter($untaggedNuspecStream)
+$untaggedNuspecWriter.Write('<package><metadata><tags>github-actions-demo</tags></metadata></package>')
+$untaggedNuspecWriter.Dispose()
+$untaggedNuspecStream.Dispose()
+$untaggedPackageArchive.Dispose()
+$packageIndexHandler.UntaggedPackageContent = $untaggedPackageStream.ToArray()
+$untaggedPackageStream.Dispose()
+Assert-Equal ($baseAddress + 'gitversionnugetdemo/10.0.2-prerelease-02/gitversionnugetdemo.10.0.2-prerelease-02.nupkg') `
+    $packageIndexHandler.RequestedUris[2] 'Azure Artifacts package download endpoint'
+Assert-Equal (Get-PatAuthorizationHeader 'test-token') $packageIndexHandler.AuthorizationValues[2] `
+    'Azure Artifacts package download PAT authentication'
+$latestForPr = Get-LatestVersionForPr -Versions $feedVersions -BaseAddress $baseAddress `
+    -PackageId GitVersionNuGetDemo -Token test-token -PrNumber 42 -HttpHandler $packageIndexHandler
+Assert-Equal '10.0.2-prerelease-02' $latestForPr `
+    'Azure Artifacts PR provenance matches only the tagged package version'
+
+$missingPackageHandler = New-Object PackageIndexTestHandler
+$missingPackageHandler.ServiceIndexUri = $feedUrl
+$missingPackageHandler.VersionStatusCode = 404
+Assert-Equal 0 @(
+    Get-PackageVersions -BaseAddress $baseAddress -PackageId 'Missing.Package' `
+        -Token test-token -HttpHandler $missingPackageHandler
+).Count 'missing Azure Artifacts package has empty history'
+
 $forbiddenHandler = New-Object PackageIndexTestHandler
-$forbiddenHandler.StatusCode = 403
-$forbiddenHandler.Body = '{"message":"Resource not accessible by integration: never-log-this-token"}'
+$forbiddenHandler.VersionStatusCode = 403
+$sensitivePat = 'never-log-this-token'
+$encodedSensitivePat = [Convert]::ToBase64String(
+    [Text.Encoding]::UTF8.GetBytes(":$sensitivePat")
+)
+$forbiddenHandler.VersionBody = '{"message":"Feed permission denied: ' +
+    $sensitivePat + ' ' + $encodedSensitivePat + '"}'
 $forbiddenMessage = ''
 try {
     Get-PackageVersions `
-        -BaseAddress 'https://nuget.pkg.github.com/owner/download/' `
-        -Owner owner `
+        -BaseAddress $baseAddress `
         -PackageId GitVersionNuGetDemo `
-        -Token never-log-this-token `
+        -Token $sensitivePat `
         -HttpHandler $forbiddenHandler
 }
 catch {
     $forbiddenMessage = $_.Exception.Message
 }
 Assert-True ($forbiddenMessage -match 'HTTP 403') '403 status diagnostic'
-Assert-True ($forbiddenMessage -match 'packages:write') '403 permission guidance'
-Assert-True ($forbiddenMessage -match 'Manage Actions access') '403 package access guidance'
-Assert-True ($forbiddenMessage -match 'Resource not accessible by integration') '403 server detail'
-Assert-True ($forbiddenMessage -notmatch 'never-log-this-token') '403 diagnostic excludes token'
+Assert-True ($forbiddenMessage -match 'Azure Artifacts') '403 provider diagnostic'
+Assert-True ($forbiddenMessage -match 'Packaging read permission') '403 PAT scope guidance'
+Assert-True ($forbiddenMessage -match 'Feed Publisher') '403 feed publish permission guidance'
+Assert-True ($forbiddenMessage -match 'Feed permission denied') '403 server detail'
+Assert-True ($forbiddenMessage -notmatch [regex]::Escape($sensitivePat)) '403 diagnostic excludes raw PAT'
+Assert-True ($forbiddenMessage -notmatch [regex]::Escape($encodedSensitivePat)) `
+    '403 diagnostic excludes base64 PAT credential'
 Assert-True ($forbiddenMessage -match 'gitversionnugetdemo/index\.json') '403 endpoint diagnostic'
+
+$unauthorizedHandler = New-Object PackageIndexTestHandler
+$unauthorizedHandler.ServiceIndexUri = $feedUrl
+$unauthorizedHandler.ServiceStatusCode = 401
+$unauthorizedMessage = ''
+try {
+    Get-PackageBaseAddress -FeedUrl $feedUrl -Token never-log-this-token `
+        -HttpHandler $unauthorizedHandler
+}
+catch {
+    $unauthorizedMessage = $_.Exception.Message
+}
+Assert-True ($unauthorizedMessage -match 'HTTP 401') '401 PAT authentication diagnostic'
+Assert-True ($unauthorizedMessage -match 'PAT is valid') '401 PAT remediation guidance'
+Assert-True ($unauthorizedMessage -notmatch 'never-log-this-token') '401 diagnostic excludes PAT'
+
+Assert-Throws {
+    Get-PackageBaseAddress -FeedUrl 'https://nuget.pkg.github.com/owner/index.json' `
+        -Token test-token -HttpHandler $packageIndexHandler
+} 'reject non-Azure package feed'
 
 Write-Output 'All package version resolver tests passed.'
