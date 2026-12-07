@@ -3,4 +3,5 @@
 The original .NET 10 library, packaged as `GitVersionNuGetDemo`. Open
 `prj1.sln` to build this project independently. Its package version and release
 state are tracked separately from prj2 and prj3.
- 
+
+- Test DevOps Package1
