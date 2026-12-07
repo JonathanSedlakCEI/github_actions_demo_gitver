@@ -5,3 +5,4 @@ The original .NET 10 library, packaged as `GitVersionNuGetDemo`. Open
 state are tracked separately from prj2 and prj3.
 
 - Test DevOps Package1
+- Test DevOps Package2
