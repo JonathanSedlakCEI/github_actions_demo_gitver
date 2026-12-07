@@ -71,7 +71,7 @@ labels to the pull request before it is merged. For example, start prj1
 prerelease mode with:
 
 ```sh 
-git tag --force prerelease_prj1 <latest-pr-commit>
+git tag --force prerelease_prj1 HEAD
 git push --force origin refs/tags/prerelease_prj1
 ```
   
