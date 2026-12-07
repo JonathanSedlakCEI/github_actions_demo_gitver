@@ -6,4 +6,5 @@ state are tracked separately from prj2 and prj3.
 
 - Test DevOps Package1
 - Test DevOps Package2 (success) 10.0.0
-- Test DevOps Package3 
+- Test DevOps Package3 (success) 10.0.1
+- Test 4 prerelease
