@@ -10,3 +10,4 @@ state are tracked separately from prj2 and prj3.
 - Test 4 prerelease (success) 10.0.1-prerelease-01  - but - 10.0.1 (currently selected)
 - Test 5 prerelease regular commit (success) 10.0.1-prerelease-02  - but - 10.0.1 (currently selected)
 - Test 6 Stable change. 
+- Azure Test 7
