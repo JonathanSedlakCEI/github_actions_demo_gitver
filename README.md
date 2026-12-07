@@ -63,7 +63,7 @@ Each project's controls can be Git tags or GitHub pull request labels:
 - `stable_<project>` ends only that project's prerelease mode and publishes its
   next stable patch.
 - `breaking-change_<project>` advances only that project's minor and resets
-  its patch to `0`.
+  its patch to `0`. 
 
 For a pull request, a control Git tag must point to the exact latest PR commit;
 for a direct commit to `main`, it must point to that exact pushed commit. Apply
