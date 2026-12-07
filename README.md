@@ -1,12 +1,14 @@
 # GitVersion NuGet demo
 
 This repository contains three independently versioned .NET libraries and
-publishes affected packages to GitHub Packages when changes reach `main`,
+publishes affected packages to Azure Artifacts when changes reach `main`,
 whether through a merged pull request or a direct commit. Each package uses its own package history. The package major
-version is derived from that project's target framework major version.
-Ordinary merged changes increment the patch from the latest stable package. A
-project's `breaking-change_<project>` control increments its minor and resets
-the patch to `0`.
+version is derived from that project's target framework major version. In
+stable mode, ordinary merged changes increment the patch from the latest stable
+package. While prerelease mode is active, ordinary merges increment that
+package's prerelease suffix until its stable control is applied. A project's
+`breaking-change_<project>` control increments its minor and resets the patch
+to `0`.
 
 ## Projects
 
@@ -19,10 +21,10 @@ the patch to `0`.
 Each project folder contains its own `.gitignore`, README, solution, and .NET
 project. Shared release configuration and workflow code remain at the
 repository root. The project list is maintained in `.github/projects.json`.
-The workflow compares the pull request's base and head commits and versions,
-packs, and publishes only the project directories with changed files. For
-example, a `prerelease_prj1` label starts prerelease mode for prj1 only; a
-change to prj2 still resolves against prj2's own package history.
+The workflow compares the `main` push's before and after commits and versions,
+packs, and publishes only project directories with changed files. For example,
+a `prerelease_prj1` label starts prerelease mode for prj1 only; a change to
+prj2 still resolves against prj2's own Azure Artifacts package history.
 
 ## Version flow
  
@@ -39,11 +41,14 @@ such a tag follows the package's normal current mode: stable increments remain
 stable, and an already-active prerelease continues until its matching stable
 control is applied.
  
-Without a transition control, changes reaching `main` publish ordinary stable
-releases and increment the patch from the latest stable package:
+Without an active prerelease mode or a transition control, changes reaching
+`main` publish ordinary stable releases and increment the patch from the latest
+stable package. If prerelease mode is already active, untagged and unlabeled
+merges keep incrementing the prerelease suffix until that project's stable
+control is applied:
  
 ```text
-10.0.1 -> 10.0.2 -> prerelease mode -> stable release -> 10.0.4
+10.0.1 -> 10.0.2 -> 10.0.2-prerelease-01 -> 10.0.2-prerelease-02 -> 10.0.3
 ``` 
 
 Each project's controls can be Git tags or GitHub pull request labels:
@@ -60,9 +65,10 @@ Each project's controls can be Git tags or GitHub pull request labels:
 - `breaking-change_<project>` advances only that project's minor and resets
   its patch to `0`.
 
-If a control is a Git tag, it must point to the exact latest commit in the pull
-request. Apply labels to the pull request before it is merged. For example,
-start prj1 prerelease mode with:
+For a pull request, a control Git tag must point to the exact latest PR commit;
+for a direct commit to `main`, it must point to that exact pushed commit. Apply
+labels to the pull request before it is merged. For example, start prj1
+prerelease mode with:
 
 ```sh 
 git tag --force prerelease_prj1 <latest-pr-commit>
@@ -122,6 +128,58 @@ to `0`.
 Published packages retain the PR number in NuGet tags so per-PR reruns can be
 resolved.
 
+## Azure Artifacts and PAT setup
+
+Azure Artifacts is the sole package publishing destination and version-history
+source. The workflow uses this project-scoped NuGet V3 feed by default:
+
+```text
+https://pkgs.dev.azure.com/Orrick/38e62495-9b14-4209-a730-b99b507b1768/_packaging/PackageVersioningPOC/nuget/v3/index.json
+```
+
+To override it, add the GitHub Actions repository variable
+`AZURE_ARTIFACTS_FEED_URL` with the feed's NuGet V3 `index.json` URL. The
+resolver obtains versions from the feed's NuGet V3 index and reads the
+published `.nupkg` nuspec tags for PR rerun provenance; no package/version
+history is read from GitHub Packages.
+
+Configure an Azure DevOps PAT before enabling publishing:
+
+1. In Azure DevOps, create a PAT for an account that can access the target
+   organization and feed. Grant the documented **Packaging: Read, write, &
+   manage** scope (the GitHub Actions workflow needs package read access for
+   version history and package publishing). Set an expiration consistent with
+   your organization's policy.
+2. In **Artifacts > PackageVersioningPOC > Feed settings > Permissions**, give
+   the PAT owner's Azure DevOps identity **Feed Publisher (Contributor)**.
+   This allows feed read/download and publish; do not grant Feed Owner solely
+   for this workflow.
+3. In the GitHub repository, open **Settings > Secrets and variables >
+   Actions > New repository secret** and save the PAT as
+   `AZURE_DEVOPS_TOKEN`. The workflow fails before resolving or publishing if
+   this secret is missing. Do not put the PAT in repository files, command
+   arguments, workflow outputs, or logs, and never share it in issues or PRs.
+4. The resolver uses the PAT with HTTP Basic authentication for Azure Artifacts
+   NuGet V3 feed/index/package requests. The publish step passes it to the
+   Azure Artifacts Credential Provider through
+   `VSS_NUGET_EXTERNAL_FEED_ENDPOINTS`; the secret is not persisted to later
+   workflow steps. Publishing still targets only the Azure Artifacts feed.
+5. Rotate the PAT before it expires: create a replacement with the same
+   Packaging scope, update the GitHub `AZURE_DEVOPS_TOKEN` secret, verify a
+   workflow run, then revoke the old PAT in Azure DevOps. If the PAT is
+   compromised, revoke it immediately and replace the GitHub secret. Never
+   print or paste the PAT while creating or testing it.
+
+A `401` usually indicates an invalid, expired, or insufficiently scoped PAT; a
+`403` indicates missing Azure DevOps organization or feed permission. The
+resolver reports the feed endpoint and non-secret permission guidance without
+printing the PAT. Live Azure feed access has not been verified from this
+development session, so an authorized repository/Azure DevOps administrator
+must configure the secret and feed role.
+
+This setup follows Microsoft's [GitHub Actions to Azure Artifacts guide](https://learn.microsoft.com/en-us/azure/devops/artifacts/quickstarts/github-actions?view=azure-devops)
+and [Azure Artifacts feed permissions](https://learn.microsoft.com/en-us/azure/devops/artifacts/feeds/feed-permissions?view=azure-devops).
+
 The package major is read from the project's `TargetFramework`, so changing
 `net10.0` to `net11.0` makes the package major `11`. The workflow overrides the
 GitVersion baseline from that target framework. `+semver: breaking` commit
@@ -132,8 +190,8 @@ workflow does not enforce approvals and does not run on tag-push events.
 Version resolution runs with PowerShell (`pwsh`) and has a dependency-free
 test harness at `tests/test_resolve_package_version.ps1`. Run it with
 `pwsh -NoLogo -NoProfile -File tests/test_resolve_package_version.ps1`.
-Package history is read from the authenticated NuGet V3 feed using the
-workflow token rather than the GitHub Packages REST API. The workflow token
-needs `contents:read`, `pull-requests:read` to retrieve labels for merged PRs,
-and `packages:write` to publish. If the feed returns HTTP 403, confirm the
-repository is allowed under the package's **Manage Actions access** settings.
+Package history and publishing both use the authenticated Azure Artifacts NuGet
+V3 feed. GitHub Actions permissions are `contents:read` for checkout and
+`pull-requests:read` to retrieve merged-PR labels. The PAT owner's Azure
+Artifacts feed permissions authorize version reads and package publishing;
+GitHub Packages is not used.

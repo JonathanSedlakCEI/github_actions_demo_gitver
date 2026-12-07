@@ -2,7 +2,7 @@
 # Queries package feeds and selects stable or prerelease versions while preserving package version ordering.
 [CmdletBinding()]
 param(
-    [string]$Owner,
+    [string]$FeedUrl,
     [string]$PackageId,
     [int]$PrNumber,
     [string]$BaseVersion,
@@ -247,6 +247,14 @@ function Get-HeadersForRedirect {
     return ,$redirectHeaders
 }
 
+# Formats an Azure DevOps PAT as NuGet-compatible HTTP Basic authentication.
+function Get-PatAuthorizationHeader {
+    param([Parameter(Mandatory = $true)][string]$Token)
+
+    $credentials = [Text.Encoding]::UTF8.GetBytes(":$Token")
+    return 'Basic ' + [Convert]::ToBase64String($credentials)
+}
+
 # Sends a GET request while applying safe authorization rules to redirects.
 function Invoke-HttpGet {
     param(
@@ -255,12 +263,13 @@ function Invoke-HttpGet {
         [System.Net.Http.HttpMessageHandler]$HttpHandler
     )
 
-    if ($null -eq $HttpHandler) {
+    $ownsHandler = $null -eq $HttpHandler
+    if ($ownsHandler) {
         $HttpHandler = New-Object System.Net.Http.HttpClientHandler
         $HttpHandler.AllowAutoRedirect = $false
     }
 
-    $client = New-Object System.Net.Http.HttpClient($HttpHandler)
+    $client = New-Object System.Net.Http.HttpClient($HttpHandler, $ownsHandler)
     $currentUri = $Uri
     $currentHeaders = @{}
     foreach ($name in $Headers.Keys) {
@@ -347,8 +356,8 @@ function Get-RequiredResponse {
     $response = Invoke-HttpGet -Uri $Uri -Headers $Headers -HttpHandler $HttpHandler
     if ($response.StatusCode -lt 200 -or $response.StatusCode -ge 300) {
         $detail = Get-HttpResponseMessage -Response $response -SensitiveValue $SensitiveValue
-        if ($response.StatusCode -eq 403) {
-            throw (Get-PackageAccessDeniedMessage -Uri $Uri -Detail $detail)
+        if ($response.StatusCode -in 401, 403) {
+            throw (Get-PackageAccessDeniedMessage -Uri $Uri -StatusCode $response.StatusCode -Detail $detail)
         }
 
         $safeUri = Get-SafeUriForLog $Uri
@@ -358,7 +367,7 @@ function Get-RequiredResponse {
     return $response
 }
 
-# Extracts a safe, concise message from a GitHub or NuGet error response.
+# Extracts a safe, concise message from a NuGet error response.
 function Get-HttpResponseMessage {
     param(
         [Parameter(Mandatory = $true)]$Response,
@@ -376,6 +385,10 @@ function Get-HttpResponseMessage {
             $message = [string]$payload.message
             if (-not [string]::IsNullOrEmpty($SensitiveValue)) {
                 $message = $message.Replace($SensitiveValue, '[REDACTED]')
+                $encodedCredential = [Convert]::ToBase64String(
+                    [Text.Encoding]::UTF8.GetBytes(":$SensitiveValue")
+                )
+                $message = $message.Replace($encodedCredential, '[REDACTED]')
             }
             return $message
         }
@@ -383,6 +396,10 @@ function Get-HttpResponseMessage {
             $message = [string]$payload.error_description
             if (-not [string]::IsNullOrEmpty($SensitiveValue)) {
                 $message = $message.Replace($SensitiveValue, '[REDACTED]')
+                $encodedCredential = [Convert]::ToBase64String(
+                    [Text.Encoding]::UTF8.GetBytes(":$SensitiveValue")
+                )
+                $message = $message.Replace($encodedCredential, '[REDACTED]')
             }
             return $message
         }
@@ -401,23 +418,22 @@ function Get-SafeUriForLog {
     return $Uri.GetLeftPart([System.UriPartial]::Path)
 }
 
-# Gives a non-secret remediation hint when the package feed denies workflow access.
+# Gives a non-secret remediation hint when Azure Artifacts denies feed access.
 function Get-PackageAccessDeniedMessage {
-    param([uri]$Uri, [string]$Detail)
+    param([uri]$Uri, [int]$StatusCode, [string]$Detail)
 
     $safeUri = Get-SafeUriForLog $Uri
-    $message = "GitHub Packages request to $safeUri was forbidden (HTTP 403). Confirm the workflow token has package read access (this publishing job requests `packages:write`) and that this repository is granted access under the package's Actions access settings (Manage Actions access)."
+    $message = "Azure Artifacts request to $safeUri was denied (HTTP $StatusCode). For HTTP 401, verify the AZURE_DEVOPS_TOKEN PAT is valid, unexpired, and has Packaging read permission. For HTTP 403, confirm the PAT owner has Azure DevOps organization access and Feed Reader access for version lookup or Feed Publisher (Contributor) access for publishing."
     if (-not [string]::IsNullOrWhiteSpace($Detail)) {
         $message += " Server message: $Detail"
     }
     return $message
 }
 
-# Retrieves NuGet V3 version history for the package with the workflow token.
+# Retrieves NuGet V3 version history for the package with an Azure DevOps access token.
 function Get-PackageVersions {
     param(
         [string]$BaseAddress,
-        [string]$Owner,
         [string]$PackageId,
         [string]$Token,
         [System.Net.Http.HttpMessageHandler]$HttpHandler
@@ -425,12 +441,8 @@ function Get-PackageVersions {
 
     $package = $PackageId.ToLowerInvariant()
     $uri = [uri]::new([uri]$BaseAddress, "$package/index.json")
-    $username = if ([string]::IsNullOrWhiteSpace($env:GITHUB_ACTOR)) { $Owner } else { $env:GITHUB_ACTOR }
-    $credentials = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
-        ('{0}:{1}' -f $username, $Token)
-    ))
     $response = Invoke-HttpGet -Uri $uri -Headers @{
-        Authorization = "Basic $credentials"
+        Authorization = (Get-PatAuthorizationHeader $Token)
         Accept = 'application/json'
     } -HttpHandler $HttpHandler
 
@@ -439,12 +451,12 @@ function Get-PackageVersions {
     }
     if ($response.StatusCode -lt 200 -or $response.StatusCode -ge 300) {
         $detail = Get-HttpResponseMessage -Response $response -SensitiveValue $Token
-        if ($response.StatusCode -eq 403) {
-            throw (Get-PackageAccessDeniedMessage -Uri $uri -Detail $detail)
+        if ($response.StatusCode -in 401, 403) {
+            throw (Get-PackageAccessDeniedMessage -Uri $uri -StatusCode $response.StatusCode -Detail $detail)
         }
 
         $safeUri = Get-SafeUriForLog $uri
-        throw "GitHub Packages NuGet version index request to $safeUri failed with status $($response.StatusCode). $detail".Trim()
+        throw "Azure Artifacts NuGet version index request to $safeUri failed with status $($response.StatusCode). $detail".Trim()
     }
 
     $index = [Text.Encoding]::UTF8.GetString($response.Content) | ConvertFrom-Json
@@ -472,21 +484,25 @@ function Get-PackageVersions {
         ForEach-Object { [pscustomobject]@{ name = $_.name } })
 }
 
-# Discovers the NuGet package base-address endpoint from the feed service index.
+# Discovers the NuGet package base-address endpoint from an Azure Artifacts feed index.
 function Get-PackageBaseAddress {
-    param([string]$Owner, [string]$Token)
+    param(
+        [Parameter(Mandatory = $true)][string]$FeedUrl,
+        [Parameter(Mandatory = $true)][string]$Token,
+        [System.Net.Http.HttpMessageHandler]$HttpHandler
+    )
 
-    $ownerSegment = [uri]::EscapeDataString($Owner)
-    $uri = [uri]("https://nuget.pkg.github.com/$ownerSegment/index.json")
-    $username = if ([string]::IsNullOrWhiteSpace($env:GITHUB_ACTOR)) { $Owner } else { $env:GITHUB_ACTOR }
-    $credentials = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
-        ('{0}:{1}' -f $username, $Token)
-    ))
+    $uri = $null
+    if (-not [uri]::TryCreate($FeedUrl, [UriKind]::Absolute, [ref]$uri) -or
+        $uri.Scheme -ne 'https' -or
+        $uri.Host -cne 'pkgs.dev.azure.com') {
+        throw 'FeedUrl must be an HTTPS Azure Artifacts NuGet V3 feed URL on pkgs.dev.azure.com.'
+    }
 
     $response = Get-RequiredResponse -Uri $uri -Headers @{
-        Authorization = "Basic $credentials"
+        Authorization = (Get-PatAuthorizationHeader $Token)
         Accept = 'application/json'
-    } -SensitiveValue $Token
+    } -SensitiveValue $Token -HttpHandler $HttpHandler
     $index = [Text.Encoding]::UTF8.GetString($response.Content) | ConvertFrom-Json
     foreach ($resource in $index.resources) {
         if (@($resource.'@type') -contains 'PackageBaseAddress/3.0.0') {
@@ -497,7 +513,7 @@ function Get-PackageBaseAddress {
         }
     }
 
-    throw 'GitHub Packages NuGet feed has no PackageBaseAddress resource.'
+    throw "Azure Artifacts NuGet feed at $(Get-SafeUriForLog $uri) has no PackageBaseAddress resource."
 }
 
 # Downloads a package and returns its NuGet tags.
@@ -506,22 +522,18 @@ function Get-PackageTags {
         [string]$BaseAddress,
         [string]$PackageId,
         [string]$Version,
-        [string]$Owner,
-        [string]$Token
+        [string]$Token,
+        [System.Net.Http.HttpMessageHandler]$HttpHandler
     )
 
-    $username = if ([string]::IsNullOrWhiteSpace($env:GITHUB_ACTOR)) { $Owner } else { $env:GITHUB_ACTOR }
-    $credentials = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
-        ('{0}:{1}' -f $username, $Token)
-    ))
     $package = $PackageId.ToLowerInvariant()
     $normalizedVersion = $Version.ToLowerInvariant()
     $relativePath = '{0}/{1}/{0}.{1}.nupkg' -f $package, $normalizedVersion
     $uri = [uri]::new([uri]$BaseAddress, $relativePath)
     $response = Get-RequiredResponse -Uri $uri -Headers @{
-        Authorization = "Basic $credentials"
+        Authorization = (Get-PatAuthorizationHeader $Token)
         Accept = 'application/octet-stream'
-    } -SensitiveValue $Token
+    } -SensitiveValue $Token -HttpHandler $HttpHandler
 
     return Read-NuGetPackageTags -PackageContent $response.Content
 }
@@ -586,9 +598,9 @@ function Get-LatestVersionForPr {
         [object[]]$Versions,
         [string]$BaseAddress,
         [string]$PackageId,
-        [string]$Owner,
         [string]$Token,
-        [int]$PrNumber
+        [int]$PrNumber,
+        [System.Net.Http.HttpMessageHandler]$HttpHandler
     )
 
     if ($PrNumber -le 0 -or $Versions.Count -eq 0) {
@@ -599,7 +611,7 @@ function Get-LatestVersionForPr {
     foreach ($version in $Versions) {
         $versionName = [string]$version.name
         if ((Get-PackageTags -BaseAddress $BaseAddress -PackageId $PackageId `
-                -Version $versionName -Owner $Owner -Token $Token) -contains $prTag) {
+                -Version $versionName -Token $Token -HttpHandler $HttpHandler) -contains $prTag) {
             return $versionName
         }
     }
@@ -613,18 +625,18 @@ function Invoke-Resolver {
     $endsPrerelease = ConvertTo-BooleanArgument $Stable 'Stable'
     $isBreakingChange = ConvertTo-BooleanArgument $BreakingChange 'BreakingChange'
 
-    if ([string]::IsNullOrWhiteSpace($Owner) -or
+    if ([string]::IsNullOrWhiteSpace($FeedUrl) -or
         [string]::IsNullOrWhiteSpace($PackageId) -or
         [string]::IsNullOrWhiteSpace($BaseVersion) -or
-        [string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
-        throw 'Resolver requires Owner, PackageId, BaseVersion, and GH_TOKEN.'
+        [string]::IsNullOrWhiteSpace($env:AZURE_DEVOPS_TOKEN)) {
+        throw 'Resolver requires FeedUrl, PackageId, BaseVersion, and the AZURE_DEVOPS_TOKEN GitHub Actions secret.'
     }
 
-    $baseAddress = Get-PackageBaseAddress -Owner $Owner -Token $env:GH_TOKEN
-    $versions = @(Get-PackageVersions -BaseAddress $baseAddress -Owner $Owner `
-        -PackageId $PackageId -Token $env:GH_TOKEN)
+    $baseAddress = Get-PackageBaseAddress -FeedUrl $FeedUrl -Token $env:AZURE_DEVOPS_TOKEN
+    $versions = @(Get-PackageVersions -BaseAddress $baseAddress `
+        -PackageId $PackageId -Token $env:AZURE_DEVOPS_TOKEN)
     $latestForPr = Get-LatestVersionForPr -Versions $versions -BaseAddress $baseAddress `
-        -PackageId $PackageId -Owner $Owner -Token $env:GH_TOKEN -PrNumber $PrNumber
+        -PackageId $PackageId -Token $env:AZURE_DEVOPS_TOKEN -PrNumber $PrNumber
     $latestStable = Get-LatestStableVersion $versions
     $latestPrerelease = Get-LatestPrereleaseVersion $versions
     $wasPrereleaseMode = Test-PublishedPrereleaseMode -LatestStable $latestStable `
