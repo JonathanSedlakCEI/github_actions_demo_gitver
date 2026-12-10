@@ -35,9 +35,9 @@ function Assert-Throws {
 
 Assert-Equal '10.0.1' (Resolve-PackageVersion '10.0.1' $null $false $null $false $null) 'initial baseline'
 Assert-Equal '10.0.2' (Resolve-PackageVersion '10.0.0' $null $false '10.0.1' $false $null) 'ordinary stable patch'
-Assert-Equal '10.0.2-prerelease-01' (Resolve-PackageVersion '10.0.0' $null $true '10.0.2' $false $null) 'first prerelease'
-Assert-Equal '10.0.2-prerelease-10' (Resolve-PackageVersion '10.0.0' $null $true '10.0.2' $false '10.0.2-prerelease-09') 'prerelease counter'
-Assert-Equal '10.0.3' (Resolve-PackageVersion '10.0.0' $null $false '10.0.2' $false $null) 'stable after prerelease'
+Assert-Equal '10.0.3-prerelease-01' (Resolve-PackageVersion '10.0.0' $null $true '10.0.2' $false $null) 'first prerelease'
+Assert-Equal '10.0.3-prerelease-10' (Resolve-PackageVersion '10.0.0' $null $true '10.0.2' $false '10.0.3-prerelease-09') 'prerelease counter'
+Assert-Equal '10.0.3' (Resolve-PackageVersion '10.0.0' $null $false '10.0.2' $false '10.0.3-prerelease-09') 'stable after prerelease'
 Assert-Equal '10.0.3' (Resolve-PackageVersion '10.0.0' '10.0.3' $false '10.0.2' $false $null) 'stable PR rerun'
 Assert-Equal $null (Get-LatestVersionForPr `
     -Versions @([pscustomobject]@{ name = '10.0.2' }) `
@@ -61,90 +61,57 @@ Assert-Equal '10.0.10' (Get-LatestStableVersion @(
     [pscustomobject]@{ name = '10.0.10' }
 )) 'numeric latest stable version'
 Assert-True (Get-PrereleaseMode $true $false '10.0.1' $null) 'prerelease transition starts'
-Assert-True (Get-PrereleaseMode $false $false '10.0.2' '10.0.2-prerelease-02') 'prerelease mode persists at stable base version'
-Assert-True (Test-PublishedPrereleaseMode '10.0.2' '10.0.2-prerelease-02') 'published prerelease is active at stable base version'
-Assert-True (-not (Get-PrereleaseMode $false $true '10.0.2' '10.0.2-prerelease-02')) 'stable transition ends prerelease'
-Assert-True (-not (Get-PrereleaseMode $false $false '10.0.3' '10.0.2-prerelease-02')) 'stable mode persists after patch advance'
+Assert-True (Get-PrereleaseMode $false $false '10.0.2' '10.0.3-prerelease-02') 'prerelease mode persists above stable version'
+Assert-True (Test-PublishedPrereleaseMode '10.0.2' '10.0.3-prerelease-02') 'published prerelease is active above stable version'
+Assert-True (-not (Get-PrereleaseMode $false $true '10.0.2' '10.0.3-prerelease-02')) 'stable transition ends prerelease'
+Assert-True (-not (Get-PrereleaseMode $false $false '10.0.3' '10.0.3-prerelease-02')) 'stable mode persists after promotion'
 Assert-True (ConvertTo-BooleanArgument 'true' 'test') 'true workflow argument'
 Assert-True (-not (ConvertTo-BooleanArgument 'false' 'test')) 'false workflow argument'
 Assert-Throws { ConvertTo-BooleanArgument 'yes' 'test' } 'invalid workflow boolean'
 
-$sequence = @()
-$stableVersion = '10.0.1'
-$ordinary = Resolve-PackageVersion '10.0.0' $null $false $stableVersion $false $null
-$sequence += $ordinary
-$stableVersion = $ordinary
+function Resolve-FromHistory {
+    param([object[]]$History, [string[]]$Labels, [string[]]$Tags)
 
-$prereleaseMode = Get-PrereleaseMode $true $false $stableVersion $null
-$prereleaseOne = Resolve-PackageVersion '10.0.0' $null $prereleaseMode $stableVersion $false $null
-$sequence += $prereleaseOne
-$latestPre = Get-LatestPrereleaseVersion @(
-    [pscustomobject]@{ name = $prereleaseOne }
-    [pscustomobject]@{ name = $stableVersion }
-)
-$prereleaseMode = Get-PrereleaseMode $false $false $stableVersion $latestPre
-$prereleaseTwo = Resolve-PackageVersion '10.0.0' $null $prereleaseMode $stableVersion $false $latestPre
-$sequence += $prereleaseTwo
-
-$stableMode = Get-PrereleaseMode $false $true $stableVersion $latestPre
-$stableRelease = Resolve-PackageVersion '10.0.0' $null $stableMode $stableVersion $false $null
-$sequence += $stableRelease
-$stableVersion = $stableRelease
-$ordinaryAfterStable = Resolve-PackageVersion '10.0.0' $null `
-    (Get-PrereleaseMode $false $false $stableVersion $latestPre) $stableVersion $false $null
-$sequence += $ordinaryAfterStable
-$breakingRelease = Resolve-PackageVersion '10.0.0' $null $false `
-    $ordinaryAfterStable $true $null
-$sequence += $breakingRelease
-
-$expectedSequence = @(
-    '10.0.2',
-    '10.0.2-prerelease-01',
-    '10.0.2-prerelease-02',
-    '10.0.3',
-    '10.0.4',
-    '10.1.0'
-)
-if (Compare-Object $expectedSequence $sequence) {
-    throw "Release sequence mismatch. Expected '$($expectedSequence -join ', ')', got '$($sequence -join ', ')'."
+    $controls = Get-ProjectLabelControls 'prj1' $Labels $Tags
+    $stable = Get-LatestStableVersion $History
+    $latestPre = Get-LatestPrereleaseVersion $History
+    $wasPrerelease = Test-PublishedPrereleaseMode $stable $latestPre
+    $mode = Get-PrereleaseMode $controls.Prerelease $controls.Stable $stable $latestPre
+    if (-not $wasPrerelease) {
+        $latestPre = $null
+    }
+    return Resolve-PackageVersion '10.0.0' $null $mode $stable $controls.BreakingChange $latestPre
 }
 
-$crossPrHistory = @(
-    [pscustomobject]@{ name = '10.1.2' }
-    [pscustomobject]@{ name = '10.1.2-prerelease-01' }
+$history = @([pscustomobject]@{ name = '10.0.0' })
+$steps = @(
+    @{ Labels = @('prerelease_prj1'); Tags = @(); Expected = '10.0.1-prerelease-01' }
+    @{ Labels = @(); Tags = @(); Expected = '10.0.1-prerelease-02' }
+    @{ Labels = @(); Tags = @(); Expected = '10.0.1-prerelease-03' }
+    @{ Labels = @(); Tags = @('stable_prj1'); Expected = '10.0.1' }
+    @{ Labels = @(); Tags = @(); Expected = '10.0.2' }
+    @{ Labels = @('breaking-change_prj1'); Tags = @(); Expected = '10.1.0' }
+    @{ Labels = @(); Tags = @(); Expected = '10.1.1' }
+    @{ Labels = @(); Tags = @('prerelease_prj1'); Expected = '10.1.2-prerelease-01' }
 )
-$crossPrStable = Get-LatestStableVersion $crossPrHistory
-$crossPrLatestPre = Get-LatestPrereleaseVersion $crossPrHistory
-$crossPrMode = Get-PrereleaseMode $false $false $crossPrStable $crossPrLatestPre
-Assert-True $crossPrMode 'cross-PR prerelease mode survives stable version sorting first'
-$crossPrNext = Resolve-PackageVersion '10.1.0' $null $crossPrMode `
-    $crossPrStable $false $crossPrLatestPre
-Assert-Equal '10.1.2-prerelease-02' $crossPrNext 'cross-PR prerelease counter'
-
-$crossPrHistory = @(
-    [pscustomobject]@{ name = $crossPrNext }
-    [pscustomobject]@{ name = '10.1.2' }
-    [pscustomobject]@{ name = '10.1.2-prerelease-01' }
-)
-$crossPrLatestPre = Get-LatestPrereleaseVersion $crossPrHistory
-$crossPrContinuedMode = Get-PrereleaseMode $false $false $crossPrStable $crossPrLatestPre
-Assert-True $crossPrContinuedMode 'prerelease mode persists across another PR'
-$crossPrContinued = Resolve-PackageVersion '10.1.0' $null $crossPrContinuedMode `
-    $crossPrStable $false $crossPrLatestPre
-Assert-Equal '10.1.2-prerelease-03' $crossPrContinued 'cross-PR prerelease increments globally'
-
-$crossPrStableMode = Get-PrereleaseMode $false $true $crossPrStable $crossPrLatestPre
-$crossPrStableNext = Resolve-PackageVersion '10.1.0' $null $crossPrStableMode `
-    $crossPrStable $false $null
-Assert-Equal '10.1.3' $crossPrStableNext 'stable exits prerelease to next patch'
-$afterExitMode = Get-PrereleaseMode $false $false $crossPrStableNext $crossPrLatestPre
-Assert-True (-not $afterExitMode) 'prerelease mode remains off after stable exit'
-Assert-Equal '10.1.4' `
-    (Resolve-PackageVersion '10.1.0' $null $afterExitMode $crossPrStableNext $false $null) `
-    'post-exit ordinary stable patch'
-$newPreAfterExit = Resolve-PackageVersion '10.1.0' $null $true `
-    $crossPrStableNext $false $null
-Assert-Equal '10.1.3-prerelease-01' $newPreAfterExit 'new prerelease starts at latest stable after exit'
+foreach ($step in $steps) {
+    $next = Resolve-FromHistory $history $step.Labels $step.Tags
+    Assert-Equal $step.Expected $next "release sequence after $($history[-1].name)"
+    $history += [pscustomobject]@{ name = $next }
+}
+Assert-Equal '10.1.2-prerelease-02' (Resolve-FromHistory $history @() @()) `
+    'prerelease continues across PRs'
+Assert-Equal '10.1.2' (Resolve-FromHistory $history @('stable_prj1', 'prerelease_prj1') @()) `
+    'stable control wins over prerelease'
+Assert-Equal '10.2.0-prerelease-01' `
+    (Resolve-FromHistory $history @('breaking-change_prj1') @()) `
+    'breaking change during prerelease advances minor'
+Assert-Equal '10.2.0' `
+    (Resolve-FromHistory $history @('breaking-change_prj1', 'stable_prj1') @()) `
+    'breaking stable transition advances minor from prerelease'
+Assert-Equal '10.0.1' `
+    (Resolve-PackageVersion '10.0.0' '10.0.1' $false '10.0.1' $false $null) `
+    'stable transition PR rerun'
 
 $projects = Get-ProjectConfiguration
 Assert-Equal 3 $projects.Count 'configured project count'
@@ -217,7 +184,7 @@ Assert-True ($workflowText -match 'dotnet nuget push') 'Azure Artifacts publishi
 Assert-True ($workflowText -notmatch 'GITHUB_ENV') 'PAT is not persisted to later workflow steps'
 
 $prj1History = @(
-    [pscustomobject]@{ name = '10.1.2' }
+    [pscustomobject]@{ name = '10.1.1' }
     [pscustomobject]@{ name = '10.1.2-prerelease-01' }
 )
 $prj2History = @(
@@ -544,5 +511,73 @@ Assert-Throws {
     Get-PackageBaseAddress -FeedUrl 'https://nuget.pkg.github.com/owner/index.json' `
         -Token test-token -HttpHandler $packageIndexHandler
 } 'reject non-Azure package feed'
+
+$tagTestDirectory = Join-Path ([IO.Path]::GetTempPath()) ("gitver-tags-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tagTestDirectory | Out-Null
+try {
+    Push-Location $tagTestDirectory
+    git init --quiet
+    if ($LASTEXITCODE -ne 0) { throw 'Could not initialize tag test repository.' }
+    git -c user.name=Test -c user.email=test@example.invalid commit --quiet --allow-empty -m first
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create tag test commit.' }
+    $taggedCommit = git rev-parse HEAD
+    git tag prerelease_prj1 $taggedCommit
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create project control tag.' }
+    git -c user.name=Test -c user.email=test@example.invalid commit --quiet --allow-empty -m second
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create second tag test commit.' }
+    $otherCommit = git rev-parse HEAD
+    $projectScript = Join-Path $scriptsDirectory 'project_config.ps1'
+    $tagControls = & $projectScript -ProjectName 'prj1' -CommitSha $taggedCommit | ConvertFrom-Json
+    Assert-True $tagControls.Prerelease 'exact direct commit tag selects prerelease'
+    $tagControls = & $projectScript -ProjectName 'prj1' -CommitSha $otherCommit | ConvertFrom-Json
+    Assert-True (-not $tagControls.Prerelease) 'tag on another commit is ignored'
+    $tagControls = & $projectScript -ProjectName 'prj1' -CommitSha $otherCommit `
+        -PullRequestHeadSha $taggedCommit | ConvertFrom-Json
+    Assert-True $tagControls.Prerelease 'exact PR head tag selects prerelease'
+    $tagControls = & $projectScript -ProjectName 'prj2' -CommitSha $taggedCommit | ConvertFrom-Json
+    Assert-True (-not $tagControls.Prerelease) 'tag for another project is ignored'
+}
+finally {
+    Pop-Location
+    Remove-Item -LiteralPath $tagTestDirectory -Recurse -Force
+}
+
+$originalAzureDevopsToken = $env:AZURE_DEVOPS_TOKEN
+try {
+    $env:AZURE_DEVOPS_TOKEN = 'test-token'
+    $FeedUrl = $feedUrl
+    $PackageId = 'GitVersionNuGetDemo'
+    $BaseVersion = '10.0.0'
+    $PrNumber = 0
+    function Get-PackageBaseAddress { return 'https://example.test/flat2/' }
+    function Get-PackageVersions { return $script:mockHistory }
+    function Get-LatestVersionForPr { return $script:mockPrVersion }
+
+    $script:mockHistory = @([pscustomobject]@{ name = '10.0.0' })
+    $script:mockPrVersion = $null
+    foreach ($step in $steps) {
+        $controls = Get-ProjectLabelControls 'prj1' $step.Labels $step.Tags
+        $Prerelease = $controls.Prerelease.ToString()
+        $Stable = $controls.Stable.ToString()
+        $BreakingChange = $controls.BreakingChange.ToString()
+        $next = Invoke-Resolver
+        Assert-Equal $step.Expected $next "resolver integration sequence after $($script:mockHistory[-1].name)"
+        $script:mockHistory += [pscustomobject]@{ name = $next }
+    }
+
+    $Prerelease = 'false'
+    $Stable = 'true'
+    $BreakingChange = 'false'
+    Assert-Equal '10.1.2' (Invoke-Resolver) 'resolver promotes active prerelease'
+    $script:mockHistory += [pscustomobject]@{ name = '10.1.2' }
+    $script:mockPrVersion = '10.1.2'
+    Assert-Equal '10.1.2' (Invoke-Resolver) 'resolver stable PR rerun'
+    $script:mockPrVersion = $null
+    $Stable = 'false'
+    Assert-Equal '10.1.3' (Invoke-Resolver) 'resolver advances after promotion'
+}
+finally {
+    $env:AZURE_DEVOPS_TOKEN = $originalAzureDevopsToken
+}
 
 Write-Output 'All package version resolver tests passed.'
