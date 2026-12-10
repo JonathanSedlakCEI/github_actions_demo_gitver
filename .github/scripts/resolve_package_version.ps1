@@ -70,7 +70,7 @@ function Test-PublishedPrereleaseMode {
         return $prerelease.Minor -gt $stable.Minor
     }
 
-    return $prerelease.Patch -ge $stable.Patch
+    return $prerelease.Patch -gt $stable.Patch
 }
 
 # Resolves prerelease mode, applying explicit start and stable-exit controls.
@@ -170,6 +170,15 @@ function Resolve-PackageVersion {
             return $LatestForPr
         }
 
+        $latestPre = ConvertFrom-PackageVersion $LatestPrerelease
+        if ($null -ne $latestPre -and $latestPre.Major -eq $base.Major) {
+            if ($IsBreakingChange) {
+                return '{0}.{1}.0' -f $base.Major, ($latestPre.Minor + 1)
+            }
+
+            return '{0}.{1}.{2}' -f $latestPre.Major, $latestPre.Minor, $latestPre.Patch
+        }
+
         $stable = ConvertFrom-PackageVersion $LatestStable
         if ($null -ne $stable -and $stable.Major -eq $base.Major) {
             if ($IsBreakingChange) {
@@ -209,7 +218,7 @@ function Resolve-PackageVersion {
 
     $stable = ConvertFrom-PackageVersion $LatestStable
     if ($null -ne $stable -and $stable.Major -eq $base.Major) {
-        return '{0}.{1}.{2}-prerelease-01' -f $base.Major, $stable.Minor, $stable.Patch
+        return '{0}.{1}.{2}-prerelease-01' -f $base.Major, $stable.Minor, ($stable.Patch + 1)
     }
 
     return '{0}.{1}.{2}-prerelease-01' -f $base.Major, $base.Minor, $base.Patch
