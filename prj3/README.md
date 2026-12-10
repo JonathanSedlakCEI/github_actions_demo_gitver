@@ -15,3 +15,4 @@ test3
 test
 update
 stable_prerelease done
+hi
