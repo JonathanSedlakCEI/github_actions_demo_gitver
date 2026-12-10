@@ -10,3 +10,4 @@ state are tracked separately from prj1 and prj3.
 - test
 - hest
 - New Versioning Test(prerelease)
+- test2
