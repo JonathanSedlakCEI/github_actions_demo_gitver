@@ -14,3 +14,4 @@ Test2
 test3
 test
 update
+stable_prerelease done
