@@ -11,7 +11,7 @@ permissions:
   pull-requests: read
 
 env:
-  AZURE_ARTIFACTS_FEED_URL: ${{ vars.AZURE_ARTIFACTS_FEED_URL || 'https://pkgs.dev.azure.com/Orrick/38e62495-9b14-4209-a730-b99b507b1768/_packaging/PackageVersioningPOC/nuget/v3/index.json' }}
+  AZURE_ARTIFACTS_FEED_URL: ${{ vars.AZURE_ARTIFACTS_FEED_URL}}
 
 jobs:
   detect-projects:
